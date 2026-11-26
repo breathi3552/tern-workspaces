@@ -1,0 +1,7 @@
+schema = 1
+id = "tern-workspaces"
+name = "Workspaces"
+version = "0.1.0"
+description = "Persistent project sidebar bound to Tern native sessions, root-locked tabs/splits/agents, and omp session resume."
+icon = "folder"
+window = "window.luau"
