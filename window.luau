@@ -912,8 +912,16 @@ local function sync_sidebar(cx: WindowCx)
 	local st = load_sidebar()
 	local canvases = cx.canvas:list()
 	local owned: { [number]: boolean } = {}
+	local legacy_canvases: { number } = {}
 	for _, c in canvases do
-		if c.owner == OWNER then owned[c.pane] = true end
+		if c.owner == OWNER then
+			owned[c.pane] = true
+		elseif c.owner == "tern-project-spaces" then
+			table.insert(legacy_canvases, c.pane)
+		end
+	end
+	for _, lp in legacy_canvases do
+		pcall(function() cx.layout:close(lp) end)
 	end
 
 	if not st.visible then
@@ -934,11 +942,17 @@ local function sync_sidebar(cx: WindowCx)
 
 	local tab_canvases: { number } = {}
 	for _, p in cx.session:panes() do
-		if p.tab == cur_tab and (owned[p.pane] or tab_canvas_cache[cur_tab] == p.pane or ((p.block == "tern.canvas" or p.program == "tern.canvas") and p.title == "Projects")) then
-			table.insert(tab_canvases, p.pane)
+		if p.tab == cur_tab then
+			if owned[p.pane] then
+				table.insert(tab_canvases, p.pane)
+			elseif (p.block == "tern.canvas" or p.program == "tern.canvas") and p.title == "Projects" then
+				pcall(function() cx.layout:close(p.pane) end)
+			end
 		end
 	end
-
+	if tab_canvas_cache[cur_tab] and not owned[tab_canvas_cache[cur_tab]] then
+		tab_canvas_cache[cur_tab] = nil
+	end
 	local view = build_view(cx)
 	if #tab_canvases > 0 then
 		local primary = tab_canvases[1]
