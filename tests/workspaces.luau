@@ -8,3 +8,13 @@ assert(first~=current,'same-name projects share a session')
 current.name='renamed'
 events.focus({pane=focused},cx) tick()
 assert(overrides.new_tab(cx) and lastLaunch.cwd=='C:/b/app','native rename lost project root')
+local pane=panes[focused]
+pane.kind='agent'
+pane.busy=true
+pane.running={ms=2000}
+agents[1]={pane=focused,state='working'}
+events.agent_state({pane=focused,new='working'},cx) tick()
+assert(widget.render().tone=='accent')
+agents[1].state='idle'
+events.agent_finished({pane=focused,result='done'},cx) tick()
+assert(widget.render().tone=='ok','completed agent still spinning')

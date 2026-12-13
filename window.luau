@@ -387,7 +387,7 @@ local function eval_pane_status(p: PaneInfo, ag: AgentBlock?, focused_pane: numb
 	end
 
 	-- 2. Actively running (agent working OR terminal command executing)
-	if (ag and ag.state == "working") or p.busy == true or p.running ~= nil then
+	if (ag and ag.state == "working") or (not is_agent and (p.busy == true or p.running ~= nil)) then
 		local elapsed = if p.running and type(p.running.ms) == "number" and p.running.ms >= 1000
 			then fmt_elapsed(p.running.ms)
 			else ""
@@ -2181,7 +2181,9 @@ end)
 
 local function ensure_running_ticker(cx: WindowCx)
 	local has_running = false
+	local agent_panes: { [number]: boolean } = {}
 	for _, ag in cached_agents do
+		agent_panes[ag.pane] = true
 		if ag.state == "working" then
 			has_running = true
 			break
@@ -2189,7 +2191,12 @@ local function ensure_running_ticker(cx: WindowCx)
 	end
 	if not has_running then
 		for _, p in cached_panes do
-			if not is_sidebar_pane(cx, p.pane) and (p.busy == true or p.running ~= nil) then
+			if
+				not is_sidebar_pane(cx, p.pane)
+				and not agent_panes[p.pane]
+				and p.kind ~= "agent"
+				and (p.busy == true or p.running ~= nil)
+			then
 				has_running = true
 				break
 			end
