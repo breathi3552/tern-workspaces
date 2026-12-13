@@ -1818,8 +1818,10 @@ tern.files.button({
 	title = "Resume OMP history",
 	icon = "history",
 	run = function(files: FilesInfo, cx: WindowCx)
-		local project = find_project_by_key(load_registry(), norm_path(files.root)) or active_project(cx)
-		if project then open_omp_history_picker(cx, project) else open_add_picker(cx, files.root) end
+		local root = norm_path(files.root)
+		local project = if root == "" then active_project(cx) else find_project_by_key(load_registry(), root)
+		if project then open_omp_history_picker(cx, project)
+		else cx:toast("info", "Add this folder as a project first", files.root or "") end
 	end,
 })
 

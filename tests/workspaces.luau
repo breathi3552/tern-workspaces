@@ -85,3 +85,6 @@ tern.process.run=function(_,_,cb) cb({status=1,stderr='retry failed'},cx) end
 events.pane_closed({pane=222},cx)
 assert(problem=='History scan failed','scanner stayed locked')
 tern.process.run=normalRun
+lastLaunch=nil
+buttons.history({root='C:/other'},cx)
+assert(lastLaunch==nil,'Files resumed an unrelated project')
