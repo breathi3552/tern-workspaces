@@ -47,3 +47,11 @@ tern.kv.get=get
 tern.kv.set=function() error('write error') end
 assert(not pcall(click,'toggle='..a.id),'failed save reported success')
 tern.kv.set=set
+click('click','main.projects.prow-'..b.id..'.pl-'..b.id..'.p-'..b.id)
+assert(current.name=='renamed','node-only tap failed')
+click('click','main.menu','open='..a.id)
+assert(current==first,'value-only tap failed')
+cx.pick=function(_,opts) return {next=function(_,cb) cb({id='__manual__'},nil,cx) end} end
+cx.prompt=function() return {next=function(_,cb) cb('C:/remote',nil,cx) end} end
+click('add-project')
+assert(reg.projects[3] and reg.projects[3].cwd=='C:/remote','remote path not added')

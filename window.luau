@@ -537,7 +537,9 @@ local function eval_tab_info(
 	return label, final_st, if best_pane then best_pane.pane else nil
 end
 
+local tap_actions: { [string]: string } = {}
 local function build_view(cx: WindowCx): Node
+	table.clear(tap_actions)
 	local reg = load_registry()
 	local sessions = cx.sessions:list()
 	local cur_sess = cx.sessions:current()
@@ -716,6 +718,10 @@ local function build_view(cx: WindowCx): Node
 		table.insert(proj_menu, { id = "del-proj=" .. proj.id, label = "Remove", icon = "trash", danger = true })
 
 		local p_key = "p-" .. proj.id
+		tap_actions[p_key] = "open=" .. proj.id
+		tap_actions["ptog-" .. proj.id] = "toggle=" .. proj.id
+		tap_actions["hmore-" .. proj.id] = "hist-more=" .. proj.id
+		tap_actions["hless-" .. proj.id] = "hist-less=" .. proj.id
 		local proj_item = ui.node("item", {
 			key = p_key,
 			role = p_role,
@@ -786,6 +792,7 @@ local function build_view(cx: WindowCx): Node
 				local click_cmd = if is_current
 					then ("focus-pane=" .. tostring(p.pane))
 					else ("switch-tab=" .. proj.id .. ":" .. tostring(p.pane))
+				tap_actions["pane-" .. tostring(p.pane)] = click_cmd
 
 				table.insert(sub_items, ui.node("item", {
 					key = "pane-" .. tostring(p.pane),
@@ -834,6 +841,7 @@ local function build_view(cx: WindowCx): Node
 				local sid = tostring(sess.id or "")
 				local title = tostring(sess.title or sid)
 				local pinned = is_sess_pinned(reg, sid)
+				tap_actions["h-" .. proj.id .. "-" .. sid] = "resume-omp=" .. proj.id .. ":" .. sid
 				local when = ago(sess.updatedAt)
 				shown_hist += 1
 
@@ -1189,7 +1197,9 @@ local function browse_folder(cx: WindowCx)
 		picking_folder = false
 		if not next_cx then return end
 		local picked = (res.stdout or ""):match("TERN_PICKED_START:(.-):TERN_PICKED_END") or ""
-		if res.status == 0 and picked ~= "" then
+		if res.status ~= 0 then
+			next_cx:toast("error", "Folder picker failed", res.stderr or "Use manual path entry")
+		elseif picked ~= "" then
 			add_or_bind_project(next_cx, picked, nil, false)
 			refresh_omp(next_cx)
 			sync_sidebar(next_cx)
@@ -1202,9 +1212,10 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 	local existing_keys: { [string]: boolean } = {}
 	for _, p in reg.projects do existing_keys[p.key] = true end
 
-	local items: { PickItem } = {
-		{ label = "📁 浏览电脑文件夹…", detail = "打开系统文件夹选择对话框", id = "__browse__" },
-	}
+	local items: { PickItem } = {}
+	if tern.runtime.os == "windows" then
+		table.insert(items, { label = "Browse on Windows host…", id = "__browse__" })
+	end
 
 	local cur_dir = if preferred_dir and preferred_dir ~= "" then preferred_dir else focused_cwd(cx)
 	local cur_key = norm_path(cur_dir)
@@ -1257,7 +1268,7 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 		else
 			local dir = cid:match("^__cwd__:(.+)$")
 			if dir then
-				add_or_bind_project(next_cx, dir, nil, true)
+				add_or_bind_project(next_cx, dir, nil, false)
 				refresh_omp(next_cx)
 				sync_sidebar(next_cx)
 				return
@@ -1517,10 +1528,12 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 
 	local act = if type(ev.act) == "string" and ev.act ~= "" and ev.act ~= "click" then ev.act else ""
 	local val = if type(ev.value) == "string" and ev.value ~= "" then ev.value else ""
-	local cmd = if val ~= "" then (act .. "=" .. val) else act
-	if cmd == "" then
-		local raw_node = tostring(ev.node or ""):gsub("^main%.", "")
-		cmd = raw_node:match("%.([^.]+)$") or raw_node
+	local cmd = act
+	if act == "" or act == "menu" or act == "select" then
+		local key = tostring(ev.node or ""):match("([^.]+)$") or ""
+		cmd = if val:find("=", 1, true) then val else tap_actions[key] or key
+	elseif val ~= "" and not act:find("=", 1, true) then
+		cmd = act .. "=" .. val
 	end
 
 	if cmd == "hide-sidebar" then
@@ -1535,7 +1548,7 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		sync_sidebar(cx)
 		return true
 	elseif cmd == "add-project" then
-		browse_folder(cx)
+		open_add_picker(cx, nil)
 		return true
 	end
 
@@ -1878,7 +1891,7 @@ tern.on("widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean?
 			save_sidebar(st)
 			sync_sidebar(cx)
 		elseif ev.act == "add" then
-			browse_folder(cx)
+			open_add_picker(cx, nil)
 		end
 		return true
 	end
@@ -1924,7 +1937,7 @@ tern.files.button({
 			refresh_omp(cx)
 			sync_sidebar(cx)
 		else
-			browse_folder(cx)
+			open_add_picker(cx, nil)
 		end
 	end,
 })
@@ -2119,7 +2132,7 @@ tern.command({
 	icon = "folder-plus",
 	keys = { if tern.runtime.os == "macos" then "cmd+alt+a" else "ctrl+alt+a" },
 	run = function(cx)
-		browse_folder(cx)
+		open_add_picker(cx, nil)
 	end,
 })
 
@@ -2133,7 +2146,7 @@ tern.command({
 		if p then
 			open_omp_history_picker(cx, p)
 		else
-			browse_folder(cx)
+			open_add_picker(cx, nil)
 		end
 	end,
 })
