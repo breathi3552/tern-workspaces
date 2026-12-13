@@ -63,3 +63,6 @@ assert(summary:find('!1') and summary:find('●1'),'widget hid concurrent activi
 cx.pick=function(_,opts) return {next=function(_,cb) cb({id=b.id},nil,cx) end} end
 commands.switch_project(cx)
 assert(current.name=='renamed','switch picker did not activate selected project')
+cx.pick=function(_,opts) return {next=function(_,cb) cb(opts.items[1],nil,cx) end} end
+buttons.history({root='C:/b/app'},cx)
+assert(lastLaunch.command=='omp --resume distinct','Files history used wrong folder')

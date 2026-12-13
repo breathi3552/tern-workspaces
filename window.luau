@@ -1906,6 +1906,16 @@ tern.files.button({
 	end,
 })
 
+tern.files.button({
+	id = "history",
+	title = "Resume OMP history",
+	icon = "history",
+	run = function(files: FilesInfo, cx: WindowCx)
+		local project = find_project_by_key(load_registry(), norm_path(files.root)) or active_project(cx)
+		if project then open_omp_history_picker(cx, project) else open_add_picker(cx, files.root) end
+	end,
+})
+
 tern.chrome.window_title(function(win: WindowInfo): string?
 	local p = find_project_by_session_name(cached_registry, win.space)
 	if not p then return nil end
