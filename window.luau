@@ -494,6 +494,30 @@ local function update_snapshot(cx: WindowCx)
 end
 
 local tap_actions: { [string]: string } = {}
+local function live_sessions(agents: { AgentBlock }, panes: { PaneInfo }): { [string]: boolean }
+	local live = {}
+	local function record(command: string?)
+		if not command then return end
+		local id = command:match("%-%-resume[=%s]+([%w_%-]+)") or command:match("%-%-session[=%s]+([%w_%-]+)")
+		if id then live[id] = true end
+	end
+	for _, agent in agents do record(agent.command) end
+	for _, pane in panes do if pane.running then record(pane.running.line) end end
+	return live
+end
+
+local function available_history(reg: Registry, proj: Project, live: { [string]: boolean }): { any }
+	local result, rest = {}, {}
+	for _, session in omp_by_cwd[proj.key] or {} do
+		local id = tostring(session.id or "")
+		if id ~= "" and not live[id] then
+			table.insert(if is_sess_pinned(reg, id) then result else rest, session)
+		end
+	end
+	for _, session in rest do table.insert(result, session) end
+	return result
+end
+
 local function build_view(cx: WindowCx): Node
 	table.clear(tap_actions)
 	local reg, sessions = cached_registry, cached_sessions
@@ -503,13 +527,7 @@ local function build_view(cx: WindowCx): Node
 
 	local focused_content = cached_focused_pane
 
-	local open_omp_sids: { [string]: boolean } = {}
-	for _, ag in cached_agents do
-		if type(ag.command) == "string" then
-			local sid = ag.command:match("%-%-resume%s+([%w%-]+)") or ag.command:match("%-%-session%s+([%w%-]+)")
-			if sid then open_omp_sids[sid] = true end
-		end
-	end
+	local open_omp_sids = live_sessions(cached_agents, cached_panes)
 
 	local panes_by_tab: { [number]: { PaneInfo } } = {}
 	for _, p in cached_panes do
@@ -521,10 +539,6 @@ local function build_view(cx: WindowCx): Node
 					panes_by_tab[p.tab] = bucket
 				end
 				table.insert(bucket, p)
-			end
-			if p.running and type(p.running.line) == "string" then
-				local sid = p.running.line:match("%-%-resume%s+([%w%-]+)") or p.running.line:match("%-%-session%s+([%w%-]+)")
-				if sid then open_omp_sids[sid] = true end
 			end
 		end
 	end
@@ -749,25 +763,7 @@ local function build_view(cx: WindowCx): Node
 			end
 
 			-- 2. Closed / dormant omp history (skip sessions already opened live; pinned first)
-			local hist = omp_by_cwd[proj.key]
-			local pinned_hist: { any } = {}
-			local normal_hist: { any } = {}
-			if type(hist) == "table" and #hist > 0 then
-				for _, sess in hist do
-					local sid = tostring(sess.id or "")
-					if sid ~= "" and not open_omp_sids[sid] then
-						if is_sess_pinned(reg, sid) then
-							table.insert(pinned_hist, sess)
-						else
-							table.insert(normal_hist, sess)
-						end
-					end
-				end
-			end
-
-			local sorted_hist: { any } = {}
-			for _, s in pinned_hist do table.insert(sorted_hist, s) end
-			for _, s in normal_hist do table.insert(sorted_hist, s) end
+			local sorted_hist = available_history(reg, proj, open_omp_sids)
 
 			local cur_limit = history_limits[proj.id] or MAX_HISTORY_TREE
 			local limit = math.min(cur_limit, #sorted_hist)
@@ -1219,7 +1215,7 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 end
 
 local function open_omp_history_picker(cx: WindowCx, proj: Project)
-	local hist = omp_by_cwd[proj.key]
+	local hist = available_history(load_registry(), proj, live_sessions(cx.agents:list(), cx.session:panes()))
 	if type(hist) ~= "table" or #hist == 0 then
 		cx:toast("info", "暂无历史会话", proj.name .. " 下还没有可恢复的 omp 记录")
 		return

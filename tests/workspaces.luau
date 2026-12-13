@@ -88,3 +88,13 @@ tern.process.run=normalRun
 lastLaunch=nil
 buttons.history({root='C:/other'},cx)
 assert(lastLaunch==nil,'Files resumed an unrelated project')
+local records={{id='live',title='Open'}}
+for i=1,25 do table.insert(records,{id='s'..i,title='topic'}) end
+reg.pinned_ids={'s25'}
+agents[1].command='omp --resume live'
+tern.json.decode=function() return {byCwd={['c:/b/app']=records}} end
+click('refresh-all')
+local picked
+cx.pick=function(_,opts) picked=opts.items return {next=noop} end
+buttons.history({root=b.cwd},cx)
+assert(picked[1].id=='s25' and picked[2].id=='s1','picker ignored pins or included live sessions')
