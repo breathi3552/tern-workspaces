@@ -23,6 +23,8 @@ For local development:
 tern plugin link /path/to/tern-workspaces
 ```
 
+OMP history requires Node.js on the host. The Windows native folder dialog uses `pwsh`; when connected remotely, use manual path entry instead. Run `npm install` and `npm test` for the Luau host-boundary and isolated transcript checks.
+
 ## Shortcuts
 
 - `Ctrl+Alt+B` (`Cmd+Alt+B` on macOS): Toggle Workspaces sidebar

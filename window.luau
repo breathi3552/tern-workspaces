@@ -275,15 +275,6 @@ local function content_target(cx: WindowCx): number?
 	end
 	return nil
 end
-local function current_session_tab_count(cx: WindowCx): number
-	local cur = cx.sessions:current()
-	if not cur then return 0 end
-	local cnt = 0
-	for _, tb in cx.session:tabs() do
-		if tb.session == cur.id then cnt += 1 end
-	end
-	return cnt
-end
 
 local function sidebar_pane_in_current_tab(cx: WindowCx): number?
 	local cur = cx.sessions:current()
@@ -331,29 +322,24 @@ local function ago(ts_ms: number?): string
 	return tostring(math.floor(h / 24)) .. "d"
 end
 
-local function add_or_bind_project(cx: WindowCx, cwd: string, custom_name: string?, bind_current: boolean): Project?
+local function add_project(cx: WindowCx, cwd: string): Project?
 	local key = norm_path(cwd)
 	if key == "" then return nil end
 	local reg = load_registry()
 	local existing = find_project_by_key(reg, key)
-	local ok_c, cur_sess = pcall(function() return cx.sessions:current() end)
 	if existing then
-		if bind_current and ok_c and cur_sess then
-			existing.session_name = cur_sess.name
-		end
 		existing.expanded = true
 		save_registry(reg)
 		cx:toast("info", "Project updated", existing.name)
 		return existing
 	end
-	local name = if custom_name and custom_name ~= "" then custom_name else base_name(cwd)
-	local sess_name = if bind_current and ok_c and cur_sess then cur_sess.name else ""
+	local name = base_name(cwd)
 	local created: Project = {
 		id = tostring(math.floor(tern.now())) .. "-" .. tostring(#reg.projects + 1),
 		key = key,
 		name = name,
 		cwd = cwd,
-		session_name = sess_name,
+		session_name = "",
 		expanded = true,
 	}
 	table.insert(reg.projects, created)
@@ -507,56 +493,6 @@ local function update_snapshot(cx: WindowCx)
 	pcall(tern.chrome.refresh)
 end
 
-local function eval_tab_info(
-	cx: WindowCx,
-	tb: TabInfo,
-	tab_panes: { PaneInfo },
-	ag_by_pane: { [number]: AgentBlock },
-	focused_pane: number?
-): (string, EvaluatedStatus, number?)
-	local best_st: EvaluatedStatus? = nil
-	local best_pane: PaneInfo? = nil
-
-	for _, p in tab_panes do
-		local st = eval_pane_status(p, ag_by_pane[p.pane], focused_pane)
-		if not best_st
-			or st.rank > best_st.rank
-			or (st.rank == best_st.rank and st.unseen and not best_st.unseen)
-			or (st.rank == best_st.rank and st.is_agent and not best_st.is_agent)
-		then
-			best_st = st
-			best_pane = p
-		end
-	end
-
-	local final_st: EvaluatedStatus = best_st or {
-		rank = 1,
-		kind = "idle",
-		icon = "terminal",
-		tone = "neutral",
-		text = "",
-		unseen = false,
-		is_agent = false,
-	}
-
-	local label = ""
-	if tb.name and tb.name ~= "" and tb.name ~= "Projects" then
-		label = tb.name
-	elseif best_pane then
-		if best_pane.title and best_pane.title ~= "" and best_pane.title ~= "Projects" then
-			label = best_pane.title
-		elseif best_pane.program and best_pane.program ~= "" then
-			label = best_pane.program
-		end
-	end
-	if label == "" and tb.title and tb.title ~= "" and tb.title ~= "Projects" then
-		label = tb.title
-	end
-	if label == "" then label = "Terminal" end
-
-	return label, final_st, if best_pane then best_pane.pane else nil
-end
-
 local tap_actions: { [string]: string } = {}
 local function build_view(cx: WindowCx): Node
 	table.clear(tap_actions)
@@ -618,9 +554,6 @@ local function build_view(cx: WindowCx): Node
 			ui.text({ ui.span("Click + to add a project folder", "muted") }),
 		})
 	end
-
-	local list_items: { Node } = {}
-	local selected_id: string? = nil
 
 	for _, proj in reg.projects do
 		local live_sess = proj.session_id and live_by_id[proj.session_id]
@@ -1081,14 +1014,6 @@ local function schedule_sync(cx: WindowCx)
 	end)
 end
 
-local function session_tab_count_by_id(cx: WindowCx, sid: number): number
-	local cnt = 0
-	for _, tb in cx.session:tabs() do
-		if tb.session == sid then cnt += 1 end
-	end
-	return cnt
-end
-
 local function ensure_project_session(cx: WindowCx, proj: Project): (ManagedSession?, boolean)
 	local reg = load_registry()
 	local sessions = cx.sessions:list()
@@ -1175,7 +1100,7 @@ local function browse_folder(cx: WindowCx)
 	if tern.runtime.os ~= "windows" then
 		cx:prompt({ value = focused_cwd(cx), placeholder = "Project folder path", action = "Add" }):next(function(val, _err, next_cx)
 			if val and val ~= "" and next_cx then
-				add_or_bind_project(next_cx, val, nil, false)
+				add_project(next_cx, val)
 				refresh_omp(next_cx)
 				sync_sidebar(next_cx)
 			end
@@ -1206,7 +1131,7 @@ local function browse_folder(cx: WindowCx)
 		if res.status ~= 0 then
 			next_cx:toast("error", "Folder picker failed", res.stderr or "Use manual path entry")
 		elseif picked ~= "" then
-			add_or_bind_project(next_cx, picked, nil, false)
+			add_project(next_cx, picked)
 			refresh_omp(next_cx)
 			sync_sidebar(next_cx)
 		end
@@ -1266,7 +1191,7 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 		elseif cid == "__manual__" then
 			next_cx:prompt({ value = cur_dir, placeholder = "输入项目目录路径", action = "添加项目" }):next(function(val, _e2, nx2)
 				if val and val ~= "" and nx2 then
-					add_or_bind_project(nx2, val, nil, false)
+					add_project(nx2, val)
 					refresh_omp(nx2)
 					sync_sidebar(nx2)
 				end
@@ -1274,14 +1199,14 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 		else
 			local dir = cid:match("^__cwd__:(.+)$")
 			if dir then
-				add_or_bind_project(next_cx, dir, nil, false)
+				add_project(next_cx, dir)
 				refresh_omp(next_cx)
 				sync_sidebar(next_cx)
 				return
 			end
 			dir = cid:match("^__dir__:(.+)$")
 			if dir then
-				add_or_bind_project(next_cx, dir, nil, false)
+				add_project(next_cx, dir)
 				refresh_omp(next_cx)
 				sync_sidebar(next_cx)
 			end
@@ -1639,17 +1564,6 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 			sync_sidebar(cx)
 		end
 		return true
-	elseif verb == "focus-tab" then
-		local tab_id = tonumber(rest)
-		if tab_id then
-			for _, p in cx.session:panes() do
-				if p.tab == tab_id and not is_sidebar_pane(cx, p.pane) then
-					cx.layout:focus(p.pane)
-					break
-				end
-			end
-		end
-		return true
 	elseif verb == "switch-tab" then
 		local pid, pane_str = rest:match("^([^:]+):?(.*)$")
 		local p = if pid then find_project_by_id(reg, pid) else nil
@@ -1883,7 +1797,7 @@ tern.files.button({
 	icon = "folder-plus",
 	run = function(files: FilesInfo, cx: WindowCx)
 		if files.root and files.root ~= "" then
-			add_or_bind_project(cx, files.root, nil, false)
+			add_project(cx, files.root)
 			local st = load_sidebar()
 			st.visible = true
 			save_sidebar(st)

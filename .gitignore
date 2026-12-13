@@ -4,3 +4,4 @@ desktop.ini
 *.log
 tern.d.luau
 .luau-analyze*
+node_modules/
