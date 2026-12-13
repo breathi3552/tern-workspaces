@@ -103,3 +103,10 @@ buttons['pin-folder']({root='C:/native'},cx)
 assert(overrides.new_tab(cx) and lastLaunch.cwd=='C:/native','current folder not bound')
 click('open='..reg.projects[4].id)
 assert(current==native,'opening added folder duplicated session')
+click('new-agent='..reg.projects[4].id)
+local id=lastLaunch.command:match('^omp %-%-session%-id ([%x%-]+)$')
+assert(id and #id==36,'new agent lacks an explicit identity')
+agents[1].command=lastLaunch.command
+records[1].id=id
+buttons.history({root=b.cwd},cx)
+assert(picked[2].id=='s1','new agent appeared in closed history')

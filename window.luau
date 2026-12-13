@@ -244,6 +244,12 @@ local function omp_command(cwd: string, sid: string?): string
 	if sid and sid ~= "" then
 		table.insert(parts, "--resume")
 		table.insert(parts, sid)
+	else
+		local id = ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"):gsub("[xy]", function(ch)
+			return string.format("%x", if ch == "y" then math.random(8, 11) else math.random(0, 15))
+		end)
+		table.insert(parts, "--session-id")
+		table.insert(parts, id)
 	end
 	return table.concat(parts, " ")
 end
@@ -501,7 +507,8 @@ local function live_sessions(agents: { AgentBlock }, panes: { PaneInfo }): { [st
 	local live = {}
 	local function record(command: string?)
 		if not command then return end
-		local id = command:match("%-%-resume[=%s]+([%w_%-]+)") or command:match("%-%-session[=%s]+([%w_%-]+)")
+		local id = command:match("%-%-session%-id[=%s]+([%w_%-]+)")
+			or command:match("%-%-resume[=%s]+([%w_%-]+)") or command:match("%-%-session[=%s]+([%w_%-]+)")
 		if id then live[id] = true end
 	end
 	for _, agent in agents do record(agent.command) end
