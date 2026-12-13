@@ -9,6 +9,7 @@ const IS_WIN = process.platform === "win32";
 const MAX_FILES_PER_DIR = 120;
 const HEAD_BYTES = 49152;
 const TAIL_BYTES = 4096;
+const pinned = new Set(process.argv.slice(2));
 
 function normPath(p) {
   if (!p || typeof p !== "string") return "";
@@ -139,11 +140,11 @@ function scan() {
       } catch {}
     }
     files.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
-    const limited = files.slice(0, MAX_FILES_PER_DIR);
-
-    for (const { fp, st } of limited) {
+    for (const [index, { fp, st }] of files.entries()) {
+      if (index >= MAX_FILES_PER_DIR && pinned.size === 0) break;
       const parsed = parseJsonlSession(fp, st);
       if (!parsed) continue;
+      if (index >= MAX_FILES_PER_DIR && !pinned.has(parsed.id)) continue;
       const key = normPath(parsed.cwd);
       if (!key) continue;
       if (!byCwd[key]) byCwd[key] = [];

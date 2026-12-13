@@ -1009,7 +1009,9 @@ local function refresh_omp(cx: WindowCx?)
 	if scanning_omp then scan_pending = true; return end
 	scanning_omp = true
 	local scanner = tern.plugin.dir .. "/scan-omp.mjs"
-	tern.process.run({ "node", scanner }, { timeout_ms = 8000 }, function(res, next_cx)
+	local args = { "node", scanner }
+	for _, sid in load_registry().pinned_ids or {} do table.insert(args, sid) end
+	tern.process.run(args, { timeout_ms = 8000 }, function(res, next_cx)
 		scanning_omp = false
 		if scan_pending then scan_pending = false; refresh_omp(next_cx); return end
 		local valid = false
