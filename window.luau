@@ -567,10 +567,8 @@ local function build_view(cx: WindowCx): Node
 
 	local focused_content = cached_focused_pane
 
-	local ag_by_pane: { [number]: AgentBlock } = {}
 	local open_omp_sids: { [string]: boolean } = {}
 	for _, ag in cached_agents do
-		ag_by_pane[ag.pane] = ag
 		if type(ag.command) == "string" then
 			local sid = ag.command:match("%-%-resume%s+([%w%-]+)") or ag.command:match("%-%-session%s+([%w%-]+)")
 			if sid then open_omp_sids[sid] = true end
@@ -645,21 +643,12 @@ local function build_view(cx: WindowCx): Node
 				return a.pane < b.pane
 			end)
 			for _, p in tpanes do
-				local ag = ag_by_pane[p.pane]
-				if ag ~= nil or p.kind == "agent" then
-					local st = statuses[p.pane]
-					local label = ""
-					if p.title and p.title ~= "" and p.title ~= "Projects" then
-						label = p.title
-					elseif p.program and p.program ~= "" then
-						label = p.program
-					elseif tb.name and tb.name ~= "" and tb.name ~= "Projects" then
-						label = tb.name
-					else
-						label = "omp"
-					end
-					table.insert(pane_entries, { tb = tb, p = p, label = label, st = st })
-				end
+				local st = statuses[p.pane] or eval_pane_status(p, nil, focused_content)
+				local label = p.title
+				if not label or label == "" then label = p.program or tb.name or p.kind or "Terminal" end
+				if tb.name and tb.name ~= "" and tb.name ~= label then label = tb.name .. " · " .. label end
+				if not st.is_agent and p.kind ~= "terminal" then label ..= " · " .. (p.block or p.kind or "Block") end
+				table.insert(pane_entries, { tb = tb, p = p, label = label, st = st })
 			end
 		end
 

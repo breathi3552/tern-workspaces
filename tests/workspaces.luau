@@ -66,3 +66,11 @@ assert(current.name=='renamed','switch picker did not activate selected project'
 cx.pick=function(_,opts) return {next=function(_,cb) cb(opts.items[1],nil,cx) end} end
 buttons.history({root='C:/b/app'},cx)
 assert(lastLaunch.command=='omp --resume distinct','Files history used wrong folder')
+agents[2]=nil
+if a.expanded==false then click('toggle='..a.id) end
+panes[99].tab=focused
+shell.kind='terminal'
+shell.program='bash'
+events.focus({pane=focused},cx) tick()
+local row=find(view,'pane-'..first.id)
+assert(row and row.icon=='terminal','terminal omitted from live tree')
