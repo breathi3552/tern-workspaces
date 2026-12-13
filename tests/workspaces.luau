@@ -28,3 +28,6 @@ panes[88]={pane=88,tab=focused,block='tern.canvas',title='Projects'}
 canvases[1]={pane=88,owner='other'}
 click('refresh-all')
 assert(panes[88],'closed another plugin canvas')
+tern.process.run=function(_,_,cb) cb({status=1,stderr='missing Node'},cx) end
+events.pane_closed({pane=777},cx) tick()
+assert(problem,'scan failure not reported on close')

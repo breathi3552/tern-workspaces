@@ -114,7 +114,8 @@ function scan() {
   let projDirs;
   try {
     projDirs = fs.readdirSync(rootDir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
     return byCwd;
   }
 

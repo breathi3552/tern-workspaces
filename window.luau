@@ -1020,15 +1020,19 @@ local function sync_sidebar(cx: WindowCx)
 	end
 end
 
+local scan_pending = false
 local function refresh_omp(cx: WindowCx?)
-	if scanning_omp then return end
+	if scanning_omp then scan_pending = true; return end
 	scanning_omp = true
 	local scanner = tern.plugin.dir .. "/scan-omp.mjs"
 	tern.process.run({ "node", scanner }, { timeout_ms = 8000 }, function(res, next_cx)
 		scanning_omp = false
+		if scan_pending then scan_pending = false; refresh_omp(next_cx); return end
+		local valid = false
 		if res.status == 0 and res.stdout ~= "" then
 			local ok, decoded = pcall(tern.json.decode, res.stdout)
 			if ok and type(decoded) == "table" and type(decoded.byCwd) == "table" then
+				valid = true
 				omp_by_cwd = decoded.byCwd
 				local by_id: { [string]: any } = {}
 				for _, list in decoded.byCwd do
@@ -1052,6 +1056,7 @@ local function refresh_omp(cx: WindowCx?)
 		else
 			pcall(tern.chrome.refresh)
 		end
+		if not valid and next_cx then next_cx:toast("error", "History scan failed", res.stderr or "Check Node.js and session files") end
 	end)
 end
 
@@ -1987,6 +1992,7 @@ local function ensure_running_ticker(cx: WindowCx)
 end
 
 tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
+	refresh_omp(cx)
 	if ev.result == "closed" then
 		pane_outcomes[ev.pane] = nil
 	elseif ev.result == "failed" then
@@ -2032,6 +2038,7 @@ tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
 end)
 
 tern.on("pane_closed", function(ev: any, cx: WindowCx)
+	refresh_omp(cx)
 	if type(ev) == "table" and type(ev.pane) == "number" then
 		pane_outcomes[ev.pane] = nil
 	end

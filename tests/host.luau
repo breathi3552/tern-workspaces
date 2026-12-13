@@ -23,7 +23,8 @@ local tern={runtime={os='windows'},plugin={dir='.'},getenv=function() return 'C:
  kv={get=function(k) if k=='registry:v1' then return reg end end,set=function(k,v) if k=='registry:v1' then reg=v end end},
  ui={node=node,button=node,text=function() return {} end,span=noop},chrome={widget=function(_,w) widget=w end,window_title=noop,refresh=noop},files={button=function(b) buttons[b.id]=b.run end},log={warn=noop},css=noop,
  on=function(k,f) events[k]=f end,override=function(k,f) overrides[k]=f end,command=function(c) commands[c.id]=c.run end,
- timer=function(_,f) local t={run=f,cancel=function(self) self.run=noop end} table.insert(timers,t) return t end,process={run=noop}}
+ timer=function(_,f) local t={run=f,cancel=function(self) self.run=noop end} table.insert(timers,t) return t end,
+ process={run=function(_,_,cb) cb({status=0,stdout="{}"},cx) end},json={decode=function() return {byCwd={}} end}}
 local function tick() local batch=timers timers={} for _,t in batch do t.run(cx) end end
 local function click(action,nodeId,value) return events.canvas_action({owner='tern-workspaces',act=action,node=nodeId,value=value},cx) end
 local function find(n,key) if n.key==key then return n end for _,v in n.children or {} do local hit=find(v,key) if hit then return hit end end end
