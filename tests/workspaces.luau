@@ -55,3 +55,8 @@ cx.pick=function(_,opts) return {next=function(_,cb) cb({id='__manual__'},nil,cx
 cx.prompt=function() return {next=function(_,cb) cb('C:/remote',nil,cx) end} end
 click('add-project')
 assert(reg.projects[3] and reg.projects[3].cwd=='C:/remote','remote path not added')
+agents[2]={pane=first.id,state='waiting_input'}
+agents[1].state='working'
+events.agent_state({pane=pane.pane,new='working'},cx) tick()
+local summary=widget.render().text
+assert(summary:find('!1') and summary:find('●1'),'widget hid concurrent activity')

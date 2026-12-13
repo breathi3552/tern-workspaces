@@ -458,6 +458,8 @@ local function eval_pane_status(p: PaneInfo, ag: AgentBlock?, focused_pane: numb
 	}
 end
 
+local statuses: { [number]: EvaluatedStatus } = {}
+local counts: { [number]: { fail: number, wait: number, work: number, done_new: number } } = {}
 local function update_snapshot(cx: WindowCx)
 	load_registry()
 	local ok_s, list = pcall(function() return cx.sessions:list() end)
@@ -484,6 +486,24 @@ local function update_snapshot(cx: WindowCx)
 		cached_tabs = tabs
 	end
 	cached_focused_pane = content_target(cx)
+	local by_tab, by_pane = {}, {}
+	for _, tab in cached_tabs do by_tab[tab.id] = tab.session end
+	for _, ag in cached_agents do by_pane[ag.pane] = ag end
+	table.clear(statuses)
+	table.clear(counts)
+	for _, pane in cached_panes do
+		local sid = pane.tab and by_tab[pane.tab]
+		if sid and (by_pane[pane.pane] or pane.kind == "agent") then
+			local st = eval_pane_status(pane, by_pane[pane.pane], cached_focused_pane)
+			statuses[pane.pane] = st
+			local c = counts[sid] or { fail = 0, wait = 0, work = 0, done_new = 0 }
+			if st.kind == "failed" then c.fail += 1
+			elseif st.kind == "waiting" then c.wait += 1
+			elseif st.kind == "working" then c.work += 1
+			elseif st.kind == "done" and st.unseen then c.done_new += 1 end
+			counts[sid] = c
+		end
+	end
 	pcall(tern.chrome.refresh)
 end
 
@@ -540,19 +560,16 @@ end
 local tap_actions: { [string]: string } = {}
 local function build_view(cx: WindowCx): Node
 	table.clear(tap_actions)
-	local reg = load_registry()
-	local sessions = cx.sessions:list()
+	local reg, sessions = cached_registry, cached_sessions
 	local cur_sess = cx.sessions:current()
-	reconcile(reg, sessions)
 	local live_by_id = {}
 	for _, s in sessions do live_by_id[s.id] = s end
 
-	local focused_content = content_target(cx)
-	local focused_tab = if focused_content then cx.session:tab_of(focused_content) else nil
+	local focused_content = cached_focused_pane
 
 	local ag_by_pane: { [number]: AgentBlock } = {}
 	local open_omp_sids: { [string]: boolean } = {}
-	for _, ag in cx.agents:list() do
+	for _, ag in cached_agents do
 		ag_by_pane[ag.pane] = ag
 		if type(ag.command) == "string" then
 			local sid = ag.command:match("%-%-resume%s+([%w%-]+)") or ag.command:match("%-%-session%s+([%w%-]+)")
@@ -561,7 +578,7 @@ local function build_view(cx: WindowCx): Node
 	end
 
 	local panes_by_tab: { [number]: { PaneInfo } } = {}
-	for _, p in cx.session:panes() do
+	for _, p in cached_panes do
 		if not is_sidebar_pane(cx, p.pane) then
 			if p.tab then
 				local bucket = panes_by_tab[p.tab]
@@ -579,7 +596,7 @@ local function build_view(cx: WindowCx): Node
 	end
 
 	local tabs_by_sess: { [number]: { TabInfo } } = {}
-	for _, tb in cx.session:tabs() do
+	for _, tb in cached_tabs do
 		local bucket = tabs_by_sess[tb.session]
 		if not bucket then
 			bucket = {}
@@ -619,7 +636,9 @@ local function build_view(cx: WindowCx): Node
 		end)
 
 		local pane_entries: { { tb: TabInfo, p: PaneInfo, label: string, st: EvaluatedStatus } } = {}
-		local wait_cnt, work_cnt, fail_cnt, done_unseen_cnt = 0, 0, 0, 0
+		local c = live_sess and counts[live_sess.id]
+		local wait_cnt, work_cnt = if c then c.wait else 0, if c then c.work else 0
+		local fail_cnt, done_unseen_cnt = if c then c.fail else 0, if c then c.done_new else 0
 		for _, tb in sess_tabs do
 			local tpanes = panes_by_tab[tb.id] or {}
 			table.sort(tpanes, function(a: PaneInfo, b: PaneInfo)
@@ -628,7 +647,7 @@ local function build_view(cx: WindowCx): Node
 			for _, p in tpanes do
 				local ag = ag_by_pane[p.pane]
 				if ag ~= nil or p.kind == "agent" then
-					local st = eval_pane_status(p, ag, focused_content)
+					local st = statuses[p.pane]
 					local label = ""
 					if p.title and p.title ~= "" and p.title ~= "Projects" then
 						label = p.title
@@ -640,11 +659,6 @@ local function build_view(cx: WindowCx): Node
 						label = "omp"
 					end
 					table.insert(pane_entries, { tb = tb, p = p, label = label, st = st })
-					if st.kind == "waiting" then wait_cnt += 1
-					elseif st.kind == "working" then work_cnt += 1
-					elseif st.kind == "failed" then fail_cnt += 1
-					elseif st.kind == "done" and st.unseen then done_unseen_cnt += 1
-					end
 				end
 			end
 		end
@@ -936,14 +950,19 @@ local function safe_set_canvas(cx: WindowCx, pane_id: number, view: Node)
 end
 
 local function refresh_all_canvases(cx: WindowCx)
+	local view: Node? = nil
 	for _, c in cx.canvas:list() do
 		if c.owner == OWNER then
-			safe_set_canvas(cx, c.pane, build_view(cx))
+			if not view then
+				view = build_view(cx)
+			end
+			safe_set_canvas(cx, c.pane, view :: Node)
 		end
 	end
 end
 
 local function sync_sidebar(cx: WindowCx)
+	update_snapshot(cx)
 	local st = load_sidebar()
 	local canvases = cx.canvas:list()
 	local owned: { [number]: boolean } = {}
@@ -1068,7 +1087,6 @@ local function schedule_sync(cx: WindowCx)
 	refresh_timer = tern.timer(40, function(next_cx)
 		refresh_timer = nil
 		if next_cx then
-			update_snapshot(next_cx)
 			sync_sidebar(next_cx)
 		end
 	end)
@@ -1119,7 +1137,6 @@ local function in_project(cx: WindowCx, proj: Project, run: (ManagedSession) -> 
 		run(session)
 	end)
 	if not ok then cx:toast("error", "Project action failed", tostring(err)) end
-	update_snapshot(cx)
 	sync_sidebar(cx)
 end
 
@@ -1544,7 +1561,6 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		return true
 	elseif cmd == "refresh-all" then
 		refresh_omp(cx)
-		update_snapshot(cx)
 		sync_sidebar(cx)
 		return true
 	elseif cmd == "add-project" then
@@ -1608,7 +1624,6 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 					break
 				end
 			end
-			update_snapshot(cx)
 			sync_sidebar(cx)
 		end
 		return true
@@ -1632,7 +1647,6 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		local pane_id = tonumber(rest)
 		if pane_id then
 			pcall(function() cx.layout:close(pane_id) end)
-			update_snapshot(cx)
 			sync_sidebar(cx)
 		end
 		return true
@@ -1765,78 +1779,32 @@ tern.chrome.widget(WIDGET_ID, {
 		local live_by_id = {}
 		for _, s in cached_sessions do live_by_id[s.id] = s end
 
-		local ag_by_pane: { [number]: AgentBlock } = {}
-		for _, ag in cached_agents do ag_by_pane[ag.pane] = ag end
-
-		local panes_by_tab: { [number]: { PaneInfo } } = {}
-		for _, p in cached_panes do
-			if p.tab and not ((p.block == "tern.canvas" or p.program == "tern.canvas") and p.title == "Projects") then
-				local b = panes_by_tab[p.tab]
-				if not b then
-					b = {}
-					panes_by_tab[p.tab] = b
-				end
-				table.insert(b, p)
-			end
-		end
-
-		local tabs_by_sess: { [number]: { TabInfo } } = {}
-		for _, tb in cached_tabs do
-			local b = tabs_by_sess[tb.session]
-			if not b then
-				b = {}
-				tabs_by_sess[tb.session] = b
-			end
-			table.insert(b, tb)
-		end
-
 		local total_fail, total_wait, total_work, total_done_new = 0, 0, 0, 0
-		local proj_counts: { [string]: { fail: number, wait: number, work: number, done_new: number } } = {}
 		for _, proj in reg.projects do
-			local live = proj.session_id and live_by_id[proj.session_id]
-			local c = { fail = 0, wait = 0, work = 0, done_new = 0 }
-			if live then
-				for _, tb in (tabs_by_sess[live.id] or {}) do
-					for _, p in (panes_by_tab[tb.id] or {}) do
-						local ag = ag_by_pane[p.pane]
-						if ag ~= nil or p.kind == "agent" then
-							local st = eval_pane_status(p, ag, cached_focused_pane)
-							if st.kind == "failed" then
-								c.fail += 1
-								total_fail += 1
-							elseif st.kind == "waiting" then
-								c.wait += 1
-								total_wait += 1
-							elseif st.kind == "working" then
-								c.work += 1
-								total_work += 1
-							elseif st.kind == "done" and st.unseen then
-								c.done_new += 1
-								total_done_new += 1
-							end
-						end
-					end
-				end
+			local c = proj.session_id and counts[proj.session_id]
+			if c then
+				total_fail += c.fail
+				total_wait += c.wait
+				total_work += c.work
+				total_done_new += c.done_new
 			end
-			proj_counts[proj.id] = c
 		end
-
 		local cur_proj = find_project_by_session_name(reg, cached_current_session_name)
 		local text = if cur_proj then cur_proj.name else "Projects"
 		local tone = if cur_proj then "ok" else "muted"
-		if total_fail > 0 then
-			text = text .. " ✖" .. tostring(total_fail)
-			tone = "bad"
-		elseif total_wait > 0 then
-			text = text .. " !" .. tostring(total_wait)
-			tone = "warn"
-		elseif total_work > 0 then
-			text = text .. " ●" .. tostring(total_work)
-			tone = "accent"
-		elseif total_done_new > 0 then
-			text = text .. " ✓" .. tostring(total_done_new)
-			tone = "ok"
+		local function summary(fail: number, wait: number, work: number, done: number): string
+			local value = ""
+			if fail > 0 then value ..= " ✖" .. tostring(fail) end
+			if wait > 0 then value ..= " !" .. tostring(wait) end
+			if work > 0 then value ..= " ●" .. tostring(work) end
+			if done > 0 then value ..= " ✓" .. tostring(done) end
+			return value
 		end
+		text ..= summary(total_fail, total_wait, total_work, total_done_new)
+		if total_fail > 0 then tone = "bad"
+		elseif total_wait > 0 then tone = "warn"
+		elseif total_work > 0 then tone = "accent"
+		elseif total_done_new > 0 then tone = "ok" end
 
 		local card: { WidgetCardRow } = {}
 		table.insert(card, {
@@ -1854,13 +1822,9 @@ tern.chrome.widget(WIDGET_ID, {
 			if #card >= MAX_CARD_ROWS then break end
 			local live = proj.session_id and live_by_id[proj.session_id]
 			local is_cur = live ~= nil and cached_current_session_name ~= nil and live.name == cached_current_session_name
-			local c = proj_counts[proj.id] or { fail = 0, wait = 0, work = 0, done_new = 0 }
+			local c = (proj.session_id and counts[proj.session_id]) or { fail = 0, wait = 0, work = 0, done_new = 0 }
 			local st_lbl = if is_cur then "● Current" elseif live then "○ Live" else "· Idle"
-			if c.fail > 0 then st_lbl = st_lbl .. " ✖" .. tostring(c.fail)
-			elseif c.wait > 0 then st_lbl = st_lbl .. " !" .. tostring(c.wait)
-			elseif c.work > 0 then st_lbl = st_lbl .. " ●" .. tostring(c.work)
-			elseif c.done_new > 0 then st_lbl = st_lbl .. " ✓" .. tostring(c.done_new) end
-
+			st_lbl ..= summary(c.fail, c.wait, c.work, c.done_new)
 			table.insert(card, {
 				id = "p:" .. proj.id,
 				label = st_lbl,
@@ -1954,7 +1918,6 @@ end)
 -- Lifecycle Events
 tern.on("window_start", function(cx)
 	refresh_omp(cx)
-	update_snapshot(cx)
 	sync_sidebar(cx)
 end)
 
@@ -2155,7 +2118,6 @@ tern.command({
 tern.timer(50, function(cx)
 	if cx then
 		refresh_omp(cx)
-		update_snapshot(cx)
 		sync_sidebar(cx)
 	end
 end)
