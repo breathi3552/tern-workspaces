@@ -8,7 +8,35 @@ const HOME = os.homedir();
 const IS_WIN = process.platform === "win32";
 const MAX_FILES_PER_DIR = 120;
 const HEAD_BYTES = 49152;
-const TAIL_BYTES = 4096;
+// Scan backwards without decoding large message bodies or splitting UTF-8 characters.
+function latestTitle(fd, end) {
+  const chunk = Buffer.allocUnsafe(65536);
+  let suffix = Buffer.alloc(0);
+  while (end > 0) {
+    const size = Math.min(chunk.length, end);
+    end -= size;
+    if (fs.readSync(fd, chunk, 0, size, end) !== size) return null;
+    let stop = size;
+    while (stop > 0) {
+      const start = chunk.lastIndexOf(10, stop - 1) + 1;
+      const part = chunk.subarray(start, stop);
+      if (!start && end) {
+        suffix = Buffer.concat([part, suffix], Math.min(65536, part.length + suffix.length));
+        break;
+      }
+      if (part[0] === 123 && /"(?:title|session_info)"/.test(part.toString('utf8', 0, 128) + (part.length < 128 ? suffix.toString('utf8', 0, 128) : ''))) {
+        try {
+          const obj = JSON.parse(Buffer.concat([part, suffix]).toString());
+          if (obj.type === 'title' && obj.title) return String(obj.title).trim();
+          if (obj.type === 'session_info' && obj.name) return String(obj.name).trim();
+        } catch { /* incomplete record */ }
+      }
+      suffix = Buffer.alloc(0);
+      stop = start - 1;
+    }
+  }
+  return null;
+}
 const pinned = new Set(process.argv.slice(2));
 
 function normPath(p) {
@@ -81,18 +109,7 @@ function parseJsonlSession(filePath, stat) {
       }
     }
 
-    if (size > HEAD_BYTES) {
-      const tailStart = Math.max(0, size - TAIL_BYTES);
-      const tailStr = readSlice(fd, tailStart, size - tailStart);
-      for (const line of tailStr.split(/\r?\n/)) {
-        if (!line || line[0] !== "{") continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj.type === "title" && obj.title) title = String(obj.title).trim();
-          else if (obj.type === "session_info" && obj.name) title = String(obj.name).trim();
-        } catch {}
-      }
-    }
+    if (size > HEAD_BYTES) title = latestTitle(fd, size) || title;
 
     if (!cwd) return null;
     if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");

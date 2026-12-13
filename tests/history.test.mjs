@@ -27,3 +27,13 @@ test('older pinned sessions survive the recent window', t => {
   for (let i = 0; i < 120; i++) add(`recent-${i}`);
   assert.ok(run('scan-omp.mjs', 'pinned').byCwd['/app'].some(s => s.id === 'pinned'));
 });
+
+test('rename survives subsequent long messages', t => {
+  const { add, run } = fixture(t);
+  const file = add('long');
+  const message = JSON.stringify({ type: 'message', text: 'x'.repeat(60000) }) + '\n';
+  appendFileSync(file, message);
+  run('manage-omp.mjs', 'rename', file, 'new');
+  appendFileSync(file, message);
+  assert.equal(run('scan-omp.mjs').byCwd['/app'][0].title, 'new');
+});
