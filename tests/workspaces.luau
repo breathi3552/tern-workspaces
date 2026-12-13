@@ -24,3 +24,7 @@ assert(current==first and lastLaunch and lastLaunch.cwd=='C:/a/app','launch miss
 local shell=panes[focused]
 click('resume-omp='..a.id..':abc-123')
 assert(panes[focused]==shell and lastLaunch.command=='omp --resume abc-123','resume replaced shell')
+panes[88]={pane=88,tab=focused,block='tern.canvas',title='Projects'}
+canvases[1]={pane=88,owner='other'}
+click('refresh-all')
+assert(panes[88],'closed another plugin canvas')

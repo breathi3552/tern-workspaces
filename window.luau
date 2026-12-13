@@ -253,10 +253,6 @@ local function is_sidebar_pane(cx: WindowCx, pane_id: number): boolean
 			return true
 		end
 	end
-	local p = cx.session:pane(pane_id)
-	if p and (p.block == "tern.canvas" or p.program == "tern.canvas") and p.title == "Projects" then
-		return true
-	end
 	return false
 end
 
@@ -986,8 +982,6 @@ local function sync_sidebar(cx: WindowCx)
 		if p.tab == cur_tab then
 			if owned[p.pane] then
 				table.insert(tab_canvases, p.pane)
-			elseif (p.block == "tern.canvas" or p.program == "tern.canvas") and p.title == "Projects" then
-				pcall(function() cx.layout:close(p.pane) end)
 			end
 		end
 	end
