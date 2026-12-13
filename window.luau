@@ -1121,137 +1121,53 @@ local function is_idle_shell_pane(p: PaneInfo?): boolean
 	return prog == "pwsh" or prog == "powershell" or prog == "cmd" or prog == "bash" or prog == "zsh" or prog == "fish"
 end
 
+local function in_project(cx: WindowCx, proj: Project, run: (ManagedSession) -> ())
+	local ok, err = pcall(function()
+		local session = ensure_project_session(cx, proj)
+		local current = cx.sessions:current()
+		if not session or not current or current.id ~= session.id then error("Session not active") end
+		run(session)
+	end)
+	if not ok then cx:toast("error", "Project action failed", tostring(err)) end
+	update_snapshot(cx)
+	sync_sidebar(cx)
+end
+
+local function open_project(cx: WindowCx, proj: Project)
+	in_project(cx, proj, function(s)
+		if s.tabs == 0 and not cx.layout:new_tab({ cwd = proj.cwd }) then error("Cannot open tab") end
+	end)
+end
+
 local function split_in_project(cx: WindowCx, proj: Project, command: string?)
-	local cur_sess = cx.sessions:current()
-	local already_here = cur_sess ~= nil and cur_sess.name == proj.session_name
-
-	local function recreate_session_if_empty(c: WindowCx, launch_cmd: string?): boolean
-		local cur = c.sessions:current()
-		if cur and cur.name == proj.session_name then
-			local nt = c.layout:new_tab({ cwd = proj.cwd, command = launch_cmd })
-			if nt then return true end
-			c.sessions:close(cur.id)
-		end
-		local created = c.sessions:create({ name = proj.name, cwd = proj.cwd, command = launch_cmd })
-		if created then
-			local r2 = load_registry()
-			local st_p = find_project_by_id(r2, proj.id)
-			if st_p then
-				st_p.session_name = created.name
-				save_registry(r2)
-			end
-			return true
-		end
-		return false
-	end
-
-	local function do_split(c: WindowCx)
-		local target = content_target(c)
+	in_project(cx, proj, function(s)
+		local launch = { cwd = proj.cwd, command = command }
+		local target = content_target(cx) or sidebar_pane_in_current_tab(cx)
 		if target then
-			local np = c.layout:split(target, "right", { cwd = proj.cwd, command = command })
-			if np then c.layout:focus(np) end
-		else
-			local sb = sidebar_pane_in_current_tab(c)
-			if sb then
-				local np = c.layout:split(sb, "right", { cwd = proj.cwd, command = command })
-				if np then
-					local cur_tab = c.session:tab_of(np)
-					if cur_tab then tab_open_lock[cur_tab] = nil end
-					pcall(function() c.layout:close(sb) end)
-					c.layout:focus(np)
-					tern.timer(50, function(nx3)
-						if nx3 then
-							update_snapshot(nx3)
-							sync_sidebar(nx3)
-						end
-					end)
-				end
-			else
-				recreate_session_if_empty(c, command)
-				tern.timer(100, function(nx3)
-					if nx3 then
-						update_snapshot(nx3)
-						sync_sidebar(nx3)
-					end
-				end)
+			local pane = cx.session:pane(target)
+			local valid = false
+			for _, tab in cx.session:tabs() do
+				if pane and tab.id == pane.tab and tab.session == s.id then valid = true; break end
+			end
+			if valid then
+				local np = cx.layout:split(target, "right", launch)
+				if not np then error("Cannot split pane") end
+				cx.layout:focus(np)
+				return
 			end
 		end
-		update_snapshot(c)
-		sync_sidebar(c)
-	end
-
-	if already_here then
-		do_split(cx)
-	else
-		local _s, just_created = ensure_project_session(cx, proj)
-		tern.timer(if just_created then 160 else 80, function(nx2)
-			if not nx2 then return end
-			local cur = nx2.sessions:current()
-			if cur and cur.name == proj.session_name then
-				do_split(nx2)
-			end
-		end)
-	end
+		if not cx.layout:new_tab(launch) then error("Cannot open tab") end
+	end)
 end
+
 local function run_builtin_in_project(cx: WindowCx, proj: Project, cmd_id: string)
-	local cur_sess = cx.sessions:current()
-	local already_here = cur_sess ~= nil and cur_sess.name == proj.session_name
-
-	local function exec_now(c: WindowCx)
-		local target = content_target(c)
-		local sb = if not target then sidebar_pane_in_current_tab(c) else nil
-		local need_resync_ratio = (target == nil and sb ~= nil)
-		if target then
-			pcall(function() c.layout:focus(target) end)
-		elseif sb then
-			pcall(function() c.layout:focus(sb) end)
-		elseif current_session_tab_count(c) == 0 then
-			local nt = c.layout:new_tab({ cwd = proj.cwd })
-			if not nt then
-				local cur = c.sessions:current()
-				if cur and cur.name == proj.session_name then c.sessions:close(cur.id) end
-				local created = c.sessions:create({ name = proj.name, cwd = proj.cwd })
-				if created then
-					local r2 = load_registry()
-					local st_p = find_project_by_id(r2, proj.id)
-					if st_p then st_p.session_name = created.name; save_registry(r2) end
-				end
-			end
-		end
-		tern.timer(if (not target and not sb) then 120 else 40, function(nx2)
-			if not nx2 then return end
-			local ok, err = pcall(function() nx2:command(cmd_id) end)
-			if not ok then
-				nx2:toast("error", "Failed to open", tostring(err))
-			end
-			if need_resync_ratio and sb then
-				local cur_tab = nx2.session:tab_of(sb)
-				if cur_tab then tab_open_lock[cur_tab] = nil end
-				pcall(function() nx2.layout:close(sb) end)
-			end
-			tern.timer(50, function(nx3)
-				if nx3 then
-					update_snapshot(nx3)
-					sync_sidebar(nx3)
-				end
-			end)
-		end)
-	end
-
-	if already_here then
-		exec_now(cx)
-	else
-		local _s, just_created = ensure_project_session(cx, proj)
-		tern.timer(if just_created then 160 else 80, function(nx)
-			if not nx then return end
-			local cur = nx.sessions:current()
-			if cur and cur.name == proj.session_name then
-				exec_now(nx)
-			end
-		end)
-	end
+	in_project(cx, proj, function(s)
+		if s.tabs == 0 and not cx.layout:new_tab({ cwd = proj.cwd }) then error("Cannot open tab") end
+		local target = content_target(cx)
+		if target then cx.layout:focus(target) end
+		cx:command(cmd_id)
+	end)
 end
-
 
 local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
 	local cmd = omp_command(proj.cwd, sid)
@@ -1737,49 +1653,7 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		return true
 	elseif verb == "open" then
 		local p = find_project_by_id(reg, rest)
-		if p then
-			local cur_sess = cx.sessions:current()
-			local already_here = cur_sess ~= nil and cur_sess.name == p.session_name
-			if already_here then
-				if current_session_tab_count(cx) == 0 then
-					local nt = cx.layout:new_tab({ cwd = p.cwd })
-					if not nt then
-						local cur = cx.sessions:current()
-						if cur and cur.name == p.session_name then cx.sessions:close(cur.id) end
-						local created = cx.sessions:create({ name = p.name, cwd = p.cwd })
-						if created then p.session_name = created.name; save_registry(reg) end
-					end
-					tern.timer(100, function(nx3)
-						if nx3 then update_snapshot(nx3); sync_sidebar(nx3) end
-					end)
-				end
-				update_snapshot(cx)
-				sync_sidebar(cx)
-			else
-				local _s, just_created = ensure_project_session(cx, p)
-				tern.timer(if just_created then 120 else 60, function(nx2)
-					if not nx2 then return end
-					if current_session_tab_count(nx2) == 0 then
-						local nt = nx2.layout:new_tab({ cwd = p.cwd })
-						if not nt then
-							local cur = nx2.sessions:current()
-							if cur and cur.name == p.session_name then nx2.sessions:close(cur.id) end
-							local created = nx2.sessions:create({ name = p.name, cwd = p.cwd })
-							if created then
-								local r2 = load_registry()
-								local st_p = find_project_by_id(r2, p.id)
-								if st_p then st_p.session_name = created.name; save_registry(r2) end
-							end
-						end
-						tern.timer(100, function(nx3)
-							if nx3 then update_snapshot(nx3); sync_sidebar(nx3) end
-						end)
-					end
-					update_snapshot(nx2)
-					sync_sidebar(nx2)
-				end)
-			end
-		end
+		if p then open_project(cx, p) end
 		return true
 	elseif verb == "new-term" then
 		local p = find_project_by_id(reg, rest)
@@ -1864,20 +1738,14 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		local pid, pane_str = rest:match("^([^:]+):?(.*)$")
 		local p = if pid then find_project_by_id(reg, pid) else nil
 		local target_pane = tonumber(pane_str)
-		if p then
-			local _s, just_created = ensure_project_session(cx, p)
-			if target_pane and not just_created then
-				tern.timer(70, function(nx2)
-					if nx2 then
-						pcall(function() nx2.layout:focus(target_pane) end)
-						update_snapshot(nx2)
-						sync_sidebar(nx2)
-					end
-				end)
-			else
-				update_snapshot(cx)
-				sync_sidebar(cx)
-			end
+		if p and target_pane then
+			in_project(cx, p, function(s)
+				local pane = cx.session:pane(target_pane)
+				for _, tab in cx.session:tabs() do
+					if pane and tab.id == pane.tab and tab.session == s.id then cx.layout:focus(target_pane); return end
+				end
+				error("Pane no longer available")
+			end)
 		end
 		return true
 	elseif verb == "resume-omp" then
@@ -2119,9 +1987,7 @@ tern.on("widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean?
 		local proj = find_project_by_id(load_registry(), pid)
 		if not proj then return true end
 		if ev.act == "switch" then
-			ensure_project_session(cx, proj)
-			update_snapshot(cx)
-			sync_sidebar(cx)
+			open_project(cx, proj)
 		elseif ev.act == "term" then
 			split_in_project(cx, proj, nil)
 		elseif ev.act == "omp" then

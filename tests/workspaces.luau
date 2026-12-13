@@ -18,3 +18,6 @@ assert(widget.render().tone=='accent')
 agents[1].state='idle'
 events.agent_finished({pane=focused,result='done'},cx) tick()
 assert(widget.render().tone=='ok','completed agent still spinning')
+lastLaunch=nil
+click('new-term='..a.id)
+assert(current==first and lastLaunch and lastLaunch.cwd=='C:/a/app','launch missed revealed session')
