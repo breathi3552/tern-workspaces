@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 
 const HOME = os.homedir();
 const IS_WIN = process.platform === "win32";
@@ -37,7 +38,16 @@ function latestTitle(fd, end) {
   }
   return null;
 }
-const pinned = new Set(process.argv.slice(2));
+let cacheDir = null;
+const pinned = new Set();
+for (const arg of process.argv.slice(2)) {
+  if (arg.startsWith("--cache-dir=")) {
+    const dir = arg.slice("--cache-dir=".length);
+    if (dir) cacheDir = dir;
+  } else if (!arg.startsWith("--")) {
+    pinned.add(arg);
+  }
+}
 
 function normPath(p) {
   if (!p || typeof p !== "string") return "";
@@ -74,7 +84,55 @@ function extractText(content) {
   return "";
 }
 
-function parseJsonlSession(filePath, stat) {
+function getLatestTitle(filePath, stat, fd, size) {
+  if (!cacheDir) return latestTitle(fd, size);
+  let cacheFile;
+  try {
+    const absPath = path.resolve(filePath);
+    const hash = crypto.createHash("sha256").update(absPath).digest("hex");
+    cacheFile = path.join(cacheDir, `${hash}.json`);
+    const raw = fs.readFileSync(cacheFile, "utf8");
+    const cached = JSON.parse(raw);
+    if (
+      cached &&
+      typeof cached === "object" &&
+      cached.size === stat.size &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.ctimeMs === stat.ctimeMs &&
+      cached.ino === stat.ino &&
+      (cached.title === null || typeof cached.title === "string")
+    ) {
+      return cached.title;
+    }
+  } catch {}
+
+  const title = latestTitle(fd, size);
+  if (cacheFile) {
+    let tmpFile;
+    try {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      tmpFile = `${cacheFile}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      fs.writeFileSync(
+        tmpFile,
+        JSON.stringify({
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
+          ino: stat.ino,
+          title,
+        }),
+      );
+      fs.renameSync(tmpFile, cacheFile);
+    } catch {
+      if (tmpFile) {
+        try { fs.unlinkSync(tmpFile); } catch {}
+      }
+    }
+  }
+  return title;
+}
+
+function parseJsonlSession(filePath, stat, requirePinned = false) {
   let fd;
   try {
     fd = fs.openSync(filePath, "r");
@@ -109,10 +167,12 @@ function parseJsonlSession(filePath, stat) {
       }
     }
 
-    if (size > HEAD_BYTES) title = latestTitle(fd, size) || title;
-
-    if (!cwd) return null;
+    if (!cwd || !normPath(cwd)) return null;
     if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");
+    if (requirePinned && !pinned.has(id)) return null;
+
+    if (size > HEAD_BYTES) title = getLatestTitle(filePath, stat, fd, size) || title;
+
     if (!title) title = id.slice(0, 8);
     if (title.length > 72) title = title.slice(0, 71) + "…";
 
@@ -158,10 +218,16 @@ function scan() {
     }
     files.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     for (const [index, { fp, st }] of files.entries()) {
-      if (index >= MAX_FILES_PER_DIR && pinned.size === 0) break;
-      const parsed = parseJsonlSession(fp, st);
+      const isOverflow = index >= MAX_FILES_PER_DIR;
+      if (isOverflow) {
+        if (pinned.size === 0) break;
+        const base = path.basename(fp, ".jsonl");
+        const tail = base.split("_").pop() || base;
+        if (!pinned.has(base) && !pinned.has(tail)) continue;
+      }
+      const parsed = parseJsonlSession(fp, st, isOverflow);
       if (!parsed) continue;
-      if (index >= MAX_FILES_PER_DIR && !pinned.has(parsed.id)) continue;
+      if (isOverflow && !pinned.has(parsed.id)) continue;
       const key = normPath(parsed.cwd);
       if (!key) continue;
       if (!byCwd[key]) byCwd[key] = [];

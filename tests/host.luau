@@ -19,7 +19,7 @@ local cx={sessions={list=function() return sessions end,current=function() retur
  canvas={list=function() return canvases end,open=function(_,opts) view=opts.view return 99 end,set=function(_,id,opts) view=opts.view end},
  agents={list=function() return agents end},toast=function(_,level,title) if level=='error' then problem=title end end}
 local function node(kind,opts,children) opts.children=children opts.kind=kind return opts end
-local tern={runtime={os='windows'},plugin={dir='.'},getenv=function() return 'C:/home' end,now=function() return 5000 end,
+local tern={runtime={os='windows'},plugin={dir='.',data='.'},getenv=function() return 'C:/home' end,now=function() return 5000 end,
  kv={get=function(k) if k=='registry:v1' then return reg end end,set=function(k,v) if k=='registry:v1' then reg=v end end},
  ui={node=node,button=node,text=function() return {} end,span=noop},chrome={widget=function(_,w) widget=w end,window_title=noop,refresh=noop},files={button=function(b) buttons[b.id]=b.run end},log={warn=noop},css=noop,
  on=function(k,f) events[k]=f end,override=function(k,f) overrides[k]=f end,command=function(c) commands[c.id]=c.run end,
