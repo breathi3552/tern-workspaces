@@ -20,6 +20,8 @@ type Project = {
 	name: string,
 	cwd: string,
 	session_name: string,
+	session_id: number?,
+	host: number?,
 	expanded: boolean?,
 }
 
@@ -180,10 +182,47 @@ local function find_project_by_session_name(reg: Registry, sname: string?): Proj
 	end
 	return nil
 end
+local function reconcile(reg: Registry, sessions: { ManagedSession })
+	local taken = {}
+	local changed = false
+	-- Reserve exact bindings before following native renames or migrating old records.
+	for pass = 1, 3 do
+		for _, p in reg.projects do
+			if not taken[p.id] then
+				for _, s in sessions do
+					local same_id = p.session_id == s.id and p.host == s.host
+					local same_name = p.session_name == s.name and (not p.host or p.host == s.host)
+					if not taken[s.id] and ((pass == 1 and same_id and same_name)
+						or (pass == 2 and same_id) or (pass == 3 and same_name)) then
+						taken[s.id], taken[p.id] = true, true
+						if not same_id or not same_name then
+							p.session_id, p.host, p.session_name = s.id, s.host, s.name
+							changed = true
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+	for _, p in reg.projects do
+		if not taken[p.id] and (p.session_id or p.session_name ~= "") then
+			p.session_id, p.session_name = nil, ""
+			changed = true
+		end
+	end
+	if changed then save_registry(reg) end
+end
+
 local function active_project(cx: WindowCx): Project?
 	local ok, cur = pcall(function() return cx.sessions:current() end)
 	if not ok or not cur then return nil end
-	return find_project_by_session_name(load_registry(), cur.name)
+	local reg = load_registry()
+	reconcile(reg, cx.sessions:list())
+	for _, p in reg.projects do
+		if p.session_id == cur.id then return p end
+	end
+	return nil
 end
 
 local function is_home_dir(cwd: string): boolean
@@ -306,7 +345,7 @@ local function add_or_bind_project(cx: WindowCx, cwd: string, custom_name: strin
 		return existing
 	end
 	local name = if custom_name and custom_name ~= "" then custom_name else base_name(cwd)
-	local sess_name = if bind_current and ok_c and cur_sess then cur_sess.name else name
+	local sess_name = if bind_current and ok_c and cur_sess then cur_sess.name else ""
 	local created: Project = {
 		id = tostring(math.floor(tern.now())) .. "-" .. tostring(#reg.projects + 1),
 		key = key,
@@ -422,6 +461,7 @@ local function update_snapshot(cx: WindowCx)
 	local ok_s, list = pcall(function() return cx.sessions:list() end)
 	if ok_s and type(list) == "table" then
 		cached_sessions = list
+		reconcile(cached_registry, list)
 	end
 	local ok_c, cur = pcall(function() return cx.sessions:current() end)
 	if ok_c and cur then
@@ -499,8 +539,9 @@ local function build_view(cx: WindowCx): Node
 	local reg = load_registry()
 	local sessions = cx.sessions:list()
 	local cur_sess = cx.sessions:current()
-	local sess_by_name: { [string]: ManagedSession } = {}
-	for _, s in sessions do sess_by_name[s.name] = s end
+	reconcile(reg, sessions)
+	local live_by_id = {}
+	for _, s in sessions do live_by_id[s.id] = s end
 
 	local focused_content = content_target(cx)
 	local focused_tab = if focused_content then cx.session:tab_of(focused_content) else nil
@@ -563,7 +604,7 @@ local function build_view(cx: WindowCx): Node
 	local selected_id: string? = nil
 
 	for _, proj in reg.projects do
-		local live_sess = sess_by_name[proj.session_name]
+		local live_sess = proj.session_id and live_by_id[proj.session_id]
 		local is_current = live_sess ~= nil and cur_sess ~= nil and live_sess.id == cur_sess.id
 		local is_expanded = proj.expanded ~= false
 		local sess_tabs = if live_sess then (tabs_by_sess[live_sess.id] or {}) else {}
@@ -1043,24 +1084,29 @@ local function session_tab_count_by_id(cx: WindowCx, sid: number): number
 end
 
 local function ensure_project_session(cx: WindowCx, proj: Project): (ManagedSession?, boolean)
-	for _, s in cx.sessions:list() do
-		if s.name == proj.session_name then
-			if session_tab_count_by_id(cx, s.id) == 0 then
-				pcall(function() cx.sessions:close(s.id) end)
-				break
-			end
+	local reg = load_registry()
+	local sessions = cx.sessions:list()
+	reconcile(reg, sessions)
+	local stored = find_project_by_id(reg, proj.id)
+	if not stored then return nil, false end
+	local used = {}
+	for _, s in sessions do
+		used[s.name] = true
+		if s.id == stored.session_id then
 			if not s.current then cx.sessions:switch(s.id) end
 			return s, false
 		end
 	end
-	local created = cx.sessions:create({ name = proj.name, cwd = proj.cwd })
+	local name, n = proj.name, 2
+	while used[name] do
+		name = proj.name .. "-" .. tostring(n)
+		n += 1
+	end
+	local created = cx.sessions:create({ name = name, cwd = proj.cwd })
 	if created then
-		local reg = load_registry()
-		local stored = find_project_by_id(reg, proj.id)
-		if stored then
-			stored.session_name = created.name
-			save_registry(reg)
-		end
+		stored.session_id, stored.host, stored.session_name = created.id, created.host, created.name
+		proj.session_id, proj.host, proj.session_name = created.id, created.host, created.name
+		save_registry(reg)
 		return created, true
 	end
 	return nil, false
@@ -1770,7 +1816,7 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		local p = find_project_by_id(reg, rest)
 		if p then
 			for _, s in cx.sessions:list() do
-				if s.name == p.session_name then
+				if s.id == p.session_id and s.host == p.host then
 					cx.sessions:close(s.id)
 					break
 				end
@@ -1935,8 +1981,8 @@ tern.chrome.widget(WIDGET_ID, {
 	styles = { "text" },
 	render = function(_pane: StatusPaneInfo?): WidgetView?
 		local reg = cached_registry
-		local sess_by_name: { [string]: ManagedSession } = {}
-		for _, s in cached_sessions do sess_by_name[s.name] = s end
+		local live_by_id = {}
+		for _, s in cached_sessions do live_by_id[s.id] = s end
 
 		local ag_by_pane: { [number]: AgentBlock } = {}
 		for _, ag in cached_agents do ag_by_pane[ag.pane] = ag end
@@ -1966,7 +2012,7 @@ tern.chrome.widget(WIDGET_ID, {
 		local total_fail, total_wait, total_work, total_done_new = 0, 0, 0, 0
 		local proj_counts: { [string]: { fail: number, wait: number, work: number, done_new: number } } = {}
 		for _, proj in reg.projects do
-			local live = sess_by_name[proj.session_name]
+			local live = proj.session_id and live_by_id[proj.session_id]
 			local c = { fail = 0, wait = 0, work = 0, done_new = 0 }
 			if live then
 				for _, tb in (tabs_by_sess[live.id] or {}) do
@@ -2025,7 +2071,7 @@ tern.chrome.widget(WIDGET_ID, {
 
 		for _, proj in reg.projects do
 			if #card >= MAX_CARD_ROWS then break end
-			local live = sess_by_name[proj.session_name]
+			local live = proj.session_id and live_by_id[proj.session_id]
 			local is_cur = live ~= nil and cached_current_session_name ~= nil and live.name == cached_current_session_name
 			local c = proj_counts[proj.id] or { fail = 0, wait = 0, work = 0, done_new = 0 }
 			local st_lbl = if is_cur then "● Current" elseif live then "○ Live" else "· Idle"
