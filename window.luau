@@ -757,17 +757,12 @@ local function build_view(cx: WindowCx): Node
 		if is_expanded then
 			local sub_items: { Node } = {}
 			local has_live = #pane_entries > 0
-			local open_live_titles: { [string]: boolean } = {}
 
 			-- 1. Live opened panes (each split/tab conversation individually)
 			for _, entry in pane_entries do
 				local p = entry.p
 				local st = entry.st
 				local is_cur_pane = is_current and focused_content ~= nil and p.pane == focused_content
-
-				if st.is_agent and entry.label ~= "" then
-					open_live_titles[entry.label] = true
-				end
 
 				local sub_role = "ps.sub-live"
 				if st.kind == "waiting" then
@@ -811,18 +806,7 @@ local function build_view(cx: WindowCx): Node
 			if type(hist) == "table" and #hist > 0 then
 				for _, sess in hist do
 					local sid = tostring(sess.id or "")
-					local title = tostring(sess.title or sid)
-					local matched_open_title = false
-					if #title >= 6 then
-						for live_lbl, _ in open_live_titles do
-							if live_lbl == title or (live_lbl:sub(-#title) == title and #live_lbl <= #title + 6) then
-								matched_open_title = true
-								open_live_titles[live_lbl] = nil
-								break
-							end
-						end
-					end
-					if sid ~= "" and not open_omp_sids[sid] and not matched_open_title then
+					if sid ~= "" and not open_omp_sids[sid] then
 						if is_sess_pinned(reg, sid) then
 							table.insert(pinned_hist, sess)
 						else

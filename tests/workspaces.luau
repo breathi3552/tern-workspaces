@@ -31,3 +31,10 @@ assert(panes[88],'closed another plugin canvas')
 tern.process.run=function(_,_,cb) cb({status=1,stderr='missing Node'},cx) end
 events.pane_closed({pane=777},cx) tick()
 assert(problem,'scan failure not reported on close')
+tern.process.run=function(_,_,cb) cb({status=0,stdout='{}'},cx) end
+tern.json.decode=function() return {byCwd={['c:/b/app']={{id='distinct',title='Same title'}}}} end
+pane.title='Same title'
+canvases[2]={pane=99,owner='tern-workspaces'}
+panes[99]={pane=99,tab=focused,kind='canvas'}
+click('refresh-all')
+assert(find(view,'h-'..b.id..'-distinct'),'same title hid distinct session')
