@@ -1112,15 +1112,6 @@ local function ensure_project_session(cx: WindowCx, proj: Project): (ManagedSess
 	return nil, false
 end
 
-local function is_idle_shell_pane(p: PaneInfo?): boolean
-	if not p then return false end
-	if p.kind ~= "terminal" then return false end
-	if p.busy == true or p.running ~= nil then return false end
-	if p.at_prompt == true then return true end
-	local prog = string.lower(p.program or "")
-	return prog == "pwsh" or prog == "powershell" or prog == "cmd" or prog == "bash" or prog == "zsh" or prog == "fish"
-end
-
 local function in_project(cx: WindowCx, proj: Project, run: (ManagedSession) -> ())
 	local ok, err = pcall(function()
 		local session = ensure_project_session(cx, proj)
@@ -1170,90 +1161,8 @@ local function run_builtin_in_project(cx: WindowCx, proj: Project, cmd_id: strin
 end
 
 local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
-	local cmd = omp_command(proj.cwd, sid)
-	local cur_sess = cx.sessions:current()
-	local already_here = cur_sess ~= nil and cur_sess.name == proj.session_name
-
-	local function replace_or_split(c: WindowCx)
-		local target = content_target(c)
-		local pinfo = if target then c.session:pane(target) else nil
-		if target and is_idle_shell_pane(pinfo) then
-			local np = c.layout:split(target, "right", { cwd = proj.cwd, command = cmd })
-			if np then
-				c.layout:close(target)
-				c.layout:focus(np)
-				update_snapshot(c)
-				sync_sidebar(c)
-				return
-			end
-		end
-		if target then
-			local np = c.layout:split(target, "right", { cwd = proj.cwd, command = cmd })
-			if np then c.layout:focus(np) end
-		else
-			local sb = sidebar_pane_in_current_tab(c)
-			if sb then
-				local np = c.layout:split(sb, "right", { cwd = proj.cwd, command = cmd })
-				if np then
-					local cur_tab = c.session:tab_of(np)
-					if cur_tab then tab_open_lock[cur_tab] = nil end
-					pcall(function() c.layout:close(sb) end)
-					c.layout:focus(np)
-					tern.timer(50, function(nx3)
-						if nx3 then
-							update_snapshot(nx3)
-							sync_sidebar(nx3)
-						end
-					end)
-				end
-			else
-				local nt = c.layout:new_tab({ cwd = proj.cwd, command = cmd })
-				if not nt then
-					local cur = c.sessions:current()
-					if cur and cur.name == proj.session_name then c.sessions:close(cur.id) end
-					local created = c.sessions:create({ name = proj.name, cwd = proj.cwd, command = cmd })
-					if created then
-						local r2 = load_registry()
-						local st_p = find_project_by_id(r2, proj.id)
-						if st_p then st_p.session_name = created.name; save_registry(r2) end
-					end
-				end
-				tern.timer(100, function(nx3)
-					if nx3 then
-						update_snapshot(nx3)
-						sync_sidebar(nx3)
-					end
-				end)
-			end
-		end
-		update_snapshot(c)
-		sync_sidebar(c)
-	end
-	if already_here then
-		replace_or_split(cx)
-		return
-	end
-
-	local _s, just_created = ensure_project_session(cx, proj)
-	tern.timer(if just_created then 160 else 80, function(nx2)
-		if not nx2 then return end
-		local cur = nx2.sessions:current()
-		if not cur or cur.name ~= proj.session_name then return end
-		if just_created then
-			local target = content_target(nx2)
-			if target then
-				local np = nx2.layout:split(target, "right", { cwd = proj.cwd, command = cmd })
-				if np then
-					nx2.layout:close(target)
-					nx2.layout:focus(np)
-					update_snapshot(nx2)
-					sync_sidebar(nx2)
-					return
-				end
-			end
-		end
-		replace_or_split(nx2)
-	end)
+	if not sid:match("^[%w_%-]+$") then cx:toast("error", "Invalid session ID", sid); return end
+	split_in_project(cx, proj, omp_command(proj.cwd, sid))
 end
 
 local function browse_folder(cx: WindowCx)

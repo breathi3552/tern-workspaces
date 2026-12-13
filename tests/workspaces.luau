@@ -21,3 +21,6 @@ assert(widget.render().tone=='ok','completed agent still spinning')
 lastLaunch=nil
 click('new-term='..a.id)
 assert(current==first and lastLaunch and lastLaunch.cwd=='C:/a/app','launch missed revealed session')
+local shell=panes[focused]
+click('resume-omp='..a.id..':abc-123')
+assert(panes[focused]==shell and lastLaunch.command=='omp --resume abc-123','resume replaced shell')
