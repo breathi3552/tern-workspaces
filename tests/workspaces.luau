@@ -74,3 +74,14 @@ shell.program='bash'
 events.focus({pane=focused},cx) tick()
 local row=find(view,'pane-'..first.id)
 assert(row and row.icon=='terminal','terminal omitted from live tree')
+local normalRun=tern.process.run
+tern.kv.get=function() error('temporary KV failure') end
+pcall(events.pane_closed,{pane=222},cx)
+tern.kv.get=get
+problem=nil
+tern.process.run=function() error('launch failed') end
+pcall(events.pane_closed,{pane=222},cx)
+tern.process.run=function(_,_,cb) cb({status=1,stderr='retry failed'},cx) end
+events.pane_closed({pane=222},cx)
+assert(problem=='History scan failed','scanner stayed locked')
+tern.process.run=normalRun
