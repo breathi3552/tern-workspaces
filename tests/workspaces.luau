@@ -38,3 +38,12 @@ canvases[2]={pane=99,owner='tern-workspaces'}
 panes[99]={pane=99,tab=focused,kind='canvas'}
 click('refresh-all')
 assert(find(view,'h-'..b.id..'-distinct'),'same title hid distinct session')
+local get,set=tern.kv.get,tern.kv.set
+tern.kv.get=function() error('read error') end
+local previous=reg
+local ok=pcall(buttons['pin-folder'],{root='C:/lost'},cx)
+assert(not ok and reg==previous,'failed read overwrote projects')
+tern.kv.get=get
+tern.kv.set=function() error('write error') end
+assert(not pcall(click,'toggle='..a.id),'failed save reported success')
+tern.kv.set=set

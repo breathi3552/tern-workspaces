@@ -86,35 +86,41 @@ local function base_name(p: string): string
 	return s:match("([^\\/]+)$") or s
 end
 
-local function load_registry(): Registry
-	local ok, val = pcall(tern.kv.get, REGISTRY_KEY)
-	if ok and type(val) == "table" and type(val.projects) == "table" then
-		cached_registry = val :: Registry
-		return cached_registry
+local function storage(fn: any, key: string, ...: any): any
+	local ok, result = pcall(fn, key, ...)
+	if not ok then
+		local message = "Workspace storage " .. key .. ": " .. tostring(result)
+		tern.log.warn(message)
+		tern.timer(1, function(cx) if cx then cx:toast("error", "Workspace storage failed", message) end end)
+		error(message)
 	end
-	cached_registry = { projects = {} }
-	return cached_registry
+	return result
+end
+
+local function load_registry(): Registry
+	local val = storage(tern.kv.get, REGISTRY_KEY)
+	if val == nil then val = { projects = {} } end
+	assert(type(val) == "table" and type(val.projects) == "table", "Invalid project registry")
+	cached_registry = val
+	return val
 end
 
 local function save_registry(reg: Registry)
+	storage(tern.kv.set, REGISTRY_KEY, reg)
 	cached_registry = reg
-	pcall(tern.kv.set, REGISTRY_KEY, reg)
 	pcall(tern.chrome.refresh)
 end
 
 local function load_sidebar(): SidebarState
-	local ok, val = pcall(tern.kv.get, SIDEBAR_KEY)
-	if ok and type(val) == "table" then
-		return {
-			visible = if val.visible == nil then true else (val.visible == true),
-			ratio = if type(val.ratio) == "number" and val.ratio > 0.08 and val.ratio < 0.5 then val.ratio else 0.20,
-		}
-	end
-	return { visible = true, ratio = 0.20 }
+	local val = storage(tern.kv.get, SIDEBAR_KEY) or {}
+	return {
+		visible = val.visible ~= false,
+		ratio = if type(val.ratio) == "number" and val.ratio > 0.08 and val.ratio < 0.5 then val.ratio else 0.20,
+	}
 end
 
 local function save_sidebar(st: SidebarState)
-	pcall(tern.kv.set, SIDEBAR_KEY, st)
+	storage(tern.kv.set, SIDEBAR_KEY, st)
 end
 
 local function find_project_by_key(reg: Registry, key: string): Project?
