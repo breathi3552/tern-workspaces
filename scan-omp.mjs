@@ -191,6 +191,29 @@ let skipped = 0;
 function scan() {
   const rootDir = path.join(HOME, ".omp", "agent", "sessions");
   const byCwd = Object.create(null);
+  const missing = new Set(pinned);
+  const overflow = [];
+  const hints = new Map();
+  function pinPath(id) {
+    return path.join(cacheDir, `pin-${crypto.createHash('sha256').update(id).digest('hex')}`);
+  }
+  if (cacheDir) {
+    for (const id of pinned) {
+      try { hints.set(fs.readFileSync(pinPath(id), 'utf8'), id); } catch { /* first scan */ }
+    }
+  }
+  function include(fp, st, onlyPinned) {
+    const parsed = parseJsonlSession(fp, st, onlyPinned);
+    if (!parsed) return;
+    if (missing.delete(parsed.id) && cacheDir && hints.get(fp) !== parsed.id) {
+      try {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        fs.writeFileSync(pinPath(parsed.id), fp);
+      } catch { /* hints are optional */ }
+    }
+    const key = normPath(parsed.cwd);
+    (byCwd[key] ??= []).push(parsed);
+  }
   let projDirs;
   try {
     projDirs = fs.readdirSync(rootDir, { withFileTypes: true });
@@ -223,18 +246,22 @@ function scan() {
     for (const [index, { fp, st }] of files.entries()) {
       const isOverflow = index >= MAX_FILES_PER_DIR;
       if (isOverflow) {
-        if (pinned.size === 0) break;
-        const base = path.basename(fp, ".jsonl");
-        const tail = base.split("_").pop() || base;
-        if (!pinned.has(base) && !pinned.has(tail)) continue;
+        if (!missing.size) break;
+        const base = path.basename(fp, '.jsonl');
+        if (!missing.has(hints.get(fp)) && !missing.has(base) && !missing.has(base.split('_').pop())) {
+          overflow.push(files[index]);
+          continue;
+        }
       }
-      const parsed = parseJsonlSession(fp, st, isOverflow);
-      if (!parsed) continue;
-      const key = normPath(parsed.cwd);
-      if (!key) continue;
-      if (!byCwd[key]) byCwd[key] = [];
-      byCwd[key].push(parsed);
+      include(fp, st, isOverflow);
     }
+  }
+
+  // Imported files need not encode the session ID in their name. Probe only
+  // unresolved pins after every directory's recent entries and hints were tried.
+  for (const { fp, st } of overflow) {
+    if (!missing.size) break;
+    include(fp, st, true);
   }
 
   for (const key of Object.keys(byCwd)) {

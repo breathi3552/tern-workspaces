@@ -23,7 +23,9 @@ function fixture(t) {
 
 test('older pinned sessions survive the recent window', t => {
   const { add, run } = fixture(t);
-  utimesSync(add('pinned'), 1, 1);
+  const old = add('renamed-export');
+  writeFileSync(old, JSON.stringify({ type: 'session', id: 'pinned', cwd: '/app' }) + '\n');
+  utimesSync(old, 1, 1);
   for (let i = 0; i < 120; i++) add(`recent-${i}`);
   assert.ok(run('scan-omp.mjs', 'pinned').byCwd['/app'].some(s => s.id === 'pinned'));
 });
