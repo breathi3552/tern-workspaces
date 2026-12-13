@@ -966,6 +966,7 @@ local function sync_sidebar(cx: WindowCx)
 end
 
 local scan_pending = false
+local last_skipped = 0
 local function refresh_omp(cx: WindowCx?)
 	if scanning_omp then scan_pending = true; return end
 	local scanner = tern.plugin.dir .. "/scan-omp.mjs"
@@ -980,6 +981,11 @@ local function refresh_omp(cx: WindowCx?)
 			local ok, decoded = pcall(tern.json.decode, res.stdout)
 			if ok and type(decoded) == "table" and type(decoded.byCwd) == "table" then
 				valid = true
+				local skipped = tonumber(decoded.skipped) or 0
+				if next_cx and skipped > 0 and skipped ~= last_skipped then
+					next_cx:toast("error", "Incomplete OMP history", tostring(skipped) .. " files or directories could not be read")
+				end
+				last_skipped = skipped
 				omp_by_cwd = decoded.byCwd
 				local by_id: { [string]: any } = {}
 				for _, list in decoded.byCwd do

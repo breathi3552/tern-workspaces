@@ -110,3 +110,7 @@ agents[1].command=lastLaunch.command
 records[1].id=id
 buttons.history({root=b.cwd},cx)
 assert(picked[2].id=='s1','new agent appeared in closed history')
+problem=nil
+tern.json.decode=function() return {byCwd={},skipped=1} end
+click('refresh-all')
+assert(problem=='Incomplete OMP history','partial scan hidden')

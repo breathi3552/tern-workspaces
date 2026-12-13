@@ -40,3 +40,12 @@ test('rename survives subsequent long messages', t => {
   assert.equal(scan(), 'new');
   assert.equal(scan(), 'new');
 });
+
+test('partial scan reports unreadable metadata without dropping good sessions', t => {
+  const { add, run } = fixture(t);
+  add('ok');
+  writeFileSync(add('broken'), '{invalid');
+  const result = run('scan-omp.mjs');
+  assert.equal(result.skipped, 1);
+  assert.equal(result.byCwd['/app'][0].id, 'ok');
+});

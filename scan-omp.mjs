@@ -16,7 +16,7 @@ function latestTitle(fd, end) {
   while (end > 0) {
     const size = Math.min(chunk.length, end);
     end -= size;
-    if (fs.readSync(fd, chunk, 0, size, end) !== size) return null;
+    if (fs.readSync(fd, chunk, 0, size, end) !== size) throw new Error('Short transcript read');
     let stop = size;
     while (stop > 0) {
       const start = chunk.lastIndexOf(10, stop - 1) + 1;
@@ -167,7 +167,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
       }
     }
 
-    if (!cwd || !normPath(cwd)) return null;
+    if (!normPath(cwd)) { skipped++; return null; }
     if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");
     if (requirePinned && !pinned.has(id)) return null;
 
@@ -178,6 +178,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
 
     return { id, file: filePath.replace(/\\/g, "/"), cwd, title, updatedAt: stat.mtimeMs || timestamp };
   } catch {
+    skipped++;
     return null;
   } finally {
     if (fd !== undefined) {
@@ -186,6 +187,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
   }
 }
 
+let skipped = 0;
 function scan() {
   const rootDir = path.join(HOME, ".omp", "agent", "sessions");
   const byCwd = Object.create(null);
@@ -204,6 +206,7 @@ function scan() {
     try {
       entries = fs.readdirSync(subDir, { withFileTypes: true });
     } catch {
+      skipped++;
       continue;
     }
 
@@ -214,7 +217,7 @@ function scan() {
       try {
         const st = fs.statSync(fp);
         if (st.size > 0) files.push({ fp, st });
-      } catch {}
+      } catch { skipped++; }
     }
     files.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     for (const [index, { fp, st }] of files.entries()) {
@@ -227,7 +230,6 @@ function scan() {
       }
       const parsed = parseJsonlSession(fp, st, isOverflow);
       if (!parsed) continue;
-      if (isOverflow && !pinned.has(parsed.id)) continue;
       const key = normPath(parsed.cwd);
       if (!key) continue;
       if (!byCwd[key]) byCwd[key] = [];
@@ -241,4 +243,5 @@ function scan() {
   return byCwd;
 }
 
-process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd: scan() }));
+const byCwd = scan();
+process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped }));
