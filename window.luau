@@ -326,26 +326,29 @@ local function add_project(cx: WindowCx, cwd: string): Project?
 	local key = norm_path(cwd)
 	if key == "" then return nil end
 	local reg = load_registry()
+	reconcile(reg, cx.sessions:list())
 	local existing = find_project_by_key(reg, key)
-	if existing then
-		existing.expanded = true
-		save_registry(reg)
-		cx:toast("info", "Project updated", existing.name)
-		return existing
-	end
-	local name = base_name(cwd)
-	local created: Project = {
+	local project: Project = existing or {
 		id = tostring(math.floor(tern.now())) .. "-" .. tostring(#reg.projects + 1),
-		key = key,
-		name = name,
-		cwd = cwd,
-		session_name = "",
-		expanded = true,
+		key = key, name = base_name(cwd), cwd = cwd, session_name = "",
 	}
-	table.insert(reg.projects, created)
+	project.expanded = true
+	local target = content_target(cx)
+	local pane = target and cx.session:pane(target)
+	local current = cx.sessions:current()
+	if not project.session_id and current and pane and norm_path(pane.cwd) == key then
+		local free = true
+		for _, other in reg.projects do
+			if other.session_id == current.id then free = false; break end
+		end
+		if free then
+			project.session_id, project.host, project.session_name = current.id, current.host, current.name
+		end
+	end
+	if not existing then table.insert(reg.projects, project) end
 	save_registry(reg)
-	cx:toast("success", "Project added", name)
-	return created
+	cx:toast("success", if existing then "Project updated" else "Project added", project.name)
+	return project
 end
 
 local function fmt_elapsed(ms: number): string

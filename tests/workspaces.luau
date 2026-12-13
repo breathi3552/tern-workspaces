@@ -98,3 +98,8 @@ local picked
 cx.pick=function(_,opts) picked=opts.items return {next=noop} end
 buttons.history({root=b.cwd},cx)
 assert(picked[1].id=='s25' and picked[2].id=='s1','picker ignored pins or included live sessions')
+local native=create(nil,{name='native',cwd='C:/native'})
+buttons['pin-folder']({root='C:/native'},cx)
+assert(overrides.new_tab(cx) and lastLaunch.cwd=='C:/native','current folder not bound')
+click('open='..reg.projects[4].id)
+assert(current==native,'opening added folder duplicated session')
