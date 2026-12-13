@@ -2114,6 +2114,25 @@ tern.command({
 	end,
 })
 
+tern.command({
+	id = "switch_project",
+	title = "Workspaces: Switch Project",
+	icon = "folder",
+	keys = { if tern.runtime.os == "macos" then "cmd+alt+p" else "ctrl+alt+p" },
+	run = function(cx)
+		local items: { PickItem } = {}
+		for _, p in load_registry().projects do
+			table.insert(items, { id = p.id, label = p.name, detail = p.cwd })
+		end
+		if #items == 0 then open_add_picker(cx, nil); return end
+		cx:pick({ items = items, placeholder = "Switch project" }):next(function(choice, _, nx)
+			if not choice or not nx then return end
+			local project = find_project_by_id(load_registry(), choice.id)
+			if project then open_project(nx, project) end
+		end)
+	end,
+})
+
 -- Show Projects view immediately on reload
 tern.timer(50, function(cx)
 	if cx then

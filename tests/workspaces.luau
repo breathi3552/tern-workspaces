@@ -60,3 +60,6 @@ agents[1].state='working'
 events.agent_state({pane=pane.pane,new='working'},cx) tick()
 local summary=widget.render().text
 assert(summary:find('!1') and summary:find('●1'),'widget hid concurrent activity')
+cx.pick=function(_,opts) return {next=function(_,cb) cb({id=b.id},nil,cx) end} end
+commands.switch_project(cx)
+assert(current.name=='renamed','switch picker did not activate selected project')
