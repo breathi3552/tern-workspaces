@@ -1,6 +1,6 @@
 --!strict
 local REGISTRY_KEY = "registry:v1"
-local SIDEBAR_KEY = "sidebar:v1"
+local LEGACY_SIDEBAR_KEY = "sidebar:v1"
 local MAX_HISTORY_TREE = 8
 local MAX_HISTORY_PICK = 24
 
@@ -93,8 +93,13 @@ local function save_registry(reg: Registry)
 	pcall(tern.chrome.refresh)
 end
 
-local function sidebar_visible(): boolean
-	local val = storage(tern.kv.get, SIDEBAR_KEY)
+local function sidebar_key(cx: WindowCx): string
+	return "sidebar:v2:" .. cx:window_key()
+end
+
+local function sidebar_visible(cx: WindowCx): boolean
+	local val = storage(tern.kv.get, sidebar_key(cx))
+	if val == nil then val = storage(tern.kv.get, LEGACY_SIDEBAR_KEY) end
 	return val == nil or val.visible ~= false
 end
 
@@ -516,19 +521,27 @@ local function build_model(cx: WindowCx)
 	return { projects = projects }
 end
 
--- Each window owns its mount. The saved preference is only read on startup,
--- so toggling here cannot change another open window on its next refresh.
+-- The daemon can assign a second window its own key after window_start.
+-- Restore once per key, without treating background updates as user toggles.
+local restored_window: string? = nil
 local mounted = false
 local dispatch: (any, WindowCx) -> boolean?
 
-local function sync_sidebar(cx: WindowCx)
-	update_snapshot(cx)
-	if mounted then tern.ui.update("projects", build_model(cx)) end
+local function unmount_sidebar()
+	mounted = false
+	tern.ui.unmount("projects")
 end
 
-local function show_sidebar(cx: WindowCx)
-	if mounted then sync_sidebar(cx); return end
+local function sync_sidebar(cx: WindowCx, reveal: boolean?)
+	local window = cx:window_key()
+	if restored_window ~= window then
+		restored_window = window
+		reveal = reveal or sidebar_visible(cx)
+		if mounted and not reveal then unmount_sidebar() end
+	end
 	update_snapshot(cx)
+	if mounted then tern.ui.update("projects", build_model(cx)); return end
+	if not reveal then return end
 	tern.ui.mount("projects", {
 		ui = "projects", slot = "sidebar.panel", model = build_model(cx),
 		event = dispatch,
@@ -540,16 +553,25 @@ local function show_sidebar(cx: WindowCx)
 	mounted = true
 end
 
-local function hide_sidebar()
-	storage(tern.kv.set, SIDEBAR_KEY, { visible = false })
-	mounted = false
-	tern.ui.unmount("projects")
+local function hide_sidebar(cx: WindowCx)
+	storage(tern.kv.set, sidebar_key(cx), { visible = false })
+	unmount_sidebar()
+end
+
+-- Only an explicit reveal may change the user's tab layout. A mounted
+-- panel behind top tabs or tucked offscreen isn't a visible Projects tree.
+local function show_sidebar(cx: WindowCx, toggle: boolean?)
+	local top_tabs = cx.settings:get("tabs") == "Horizontal"
+	local auto_hide = cx.settings:get("tabs_autohide")
+	if toggle and mounted and not top_tabs and not auto_hide then hide_sidebar(cx); return end
+	if top_tabs then cx:action("toggle_tab_orientation") end
+	if auto_hide then cx:action("toggle_sidebar") end
+	sync_sidebar(cx, true)
+	storage(tern.kv.set, sidebar_key(cx), { visible = true })
 end
 
 local function toggle_sidebar(cx: WindowCx)
-	if mounted then hide_sidebar(); return end
-	show_sidebar(cx)
-	storage(tern.kv.set, SIDEBAR_KEY, { visible = true })
+	show_sidebar(cx, true)
 end
 
 local scan_pending = false
@@ -850,7 +872,7 @@ dispatch = function(ev, cx)
 	local cmd = ev.value
 
 	if cmd == "hide-sidebar" then
-		hide_sidebar()
+		hide_sidebar(cx)
 		return true
 	elseif cmd == "refresh-all" then
 		refresh_omp(cx)
@@ -1037,7 +1059,7 @@ end
 -- Native Files Drawer Header Buttons (quick pin folder + toggle Projects tree)
 tern.files.button({
 	id = "toggle-projects",
-	title = "Toggle Projects (Ctrl+Alt+B)",
+	title = if tern.runtime.os == "macos" then "Toggle Projects (Cmd+Alt+B)" else "Toggle Projects (Ctrl+Alt+B)",
 	icon = "folder",
 	run = function(_files: FilesInfo, cx: WindowCx)
 		toggle_sidebar(cx)
@@ -1087,10 +1109,10 @@ local function start(cx: WindowCx)
 	if started then return end
 	started = true
 	refresh_omp(cx)
-	if sidebar_visible() then show_sidebar(cx) else update_snapshot(cx) end
+	sync_sidebar(cx)
 end
 tern.on("window_start", start)
-tern.timer(50, start) -- Plugin reloads in an already open window.
+tern.timer(0, start) -- On reload, restore on the first frame even in an idle window.
 
 local function ensure_running_ticker(cx: WindowCx)
 	local has_running = false
