@@ -81,6 +81,7 @@ end
 local function history_row(ui, group, project, session)
 	local id = session.id
 	local resume = "resume-omp=" .. project.id .. ":" .. id
+	local target = project.id .. ":" .. id .. ":" .. session.revision
 	local label = session.title .. " · " .. id
 	local button = kit.el(group, "history-" .. id, "button", {
 		class = session.pinned and "leaf pinned" or "leaf history",
@@ -90,12 +91,12 @@ local function history_row(ui, group, project, session)
 			contextmenu = menu(ui, function()
 				return {
 					{ id = resume, label = "Resume" },
-					{ id = "pin-sess=" .. id, label = session.pinned and "Unpin" or "Pin" },
-					{ id = "rename-sess=" .. id, label = "Rename" },
+					{ id = (session.pinned and "unpin-sess=" or "pin-sess=") .. target, label = session.pinned and "Unpin" or "Pin" },
+					{ id = "rename-sess=" .. target, label = "Rename" },
 					"-",
-					{ id = "del-sess=" .. id, label = "Delete", destructive = true },
+					{ id = "del-sess=" .. target, label = "Delete", destructive = true },
 				}
-			end),
+			end, group.key),
 		},
 	})
 	kit.el(button, "icon", "span", { icon = session.pinned and "pin" or "history" })

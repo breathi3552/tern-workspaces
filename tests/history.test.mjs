@@ -32,15 +32,16 @@ test('older pinned sessions survive the recent window', t => {
 
 test('rename survives subsequent long messages', t => {
   const { add, run, home } = fixture(t);
-  const scan = () => run('scan-omp.mjs', `--cache-dir=${join(home, 'cache')}`).byCwd['/app'][0].title;
+  const scan = () => run('scan-omp.mjs', `--cache-dir=${join(home, 'cache')}`).byCwd['/app'][0];
   const file = add('long');
   const message = JSON.stringify({ type: 'message', text: 'x'.repeat(60000) }) + '\n';
   appendFileSync(file, message);
-  assert.equal(scan(), 'old');
-  run('manage-omp.mjs', 'rename', file, 'new');
+  const before = scan();
+  assert.equal(before.title, 'old');
+  run('manage-omp.mjs', 'rename', file, before.revision, 'new');
   appendFileSync(file, message);
-  assert.equal(scan(), 'new');
-  assert.equal(scan(), 'new');
+  assert.equal(scan().title, 'new');
+  assert.equal(scan().title, 'new');
 });
 
 test('partial scan reports unreadable metadata without dropping good sessions', t => {

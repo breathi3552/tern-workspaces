@@ -185,40 +185,27 @@ local function is_sess_pinned(reg: Registry, sid: string): boolean
 	return false
 end
 
-local function toggle_sess_pinned(reg: Registry, sid: string): boolean
-	if type(reg.pinned_ids) ~= "table" then reg.pinned_ids = {} end
-	local list = reg.pinned_ids :: { string }
-	for i, id in list do
-		if id == sid then
-			table.remove(list, i)
-			return false
+local function set_sess_pinned(reg: Registry, sid: string, pinned: boolean)
+	if is_sess_pinned(reg, sid) == pinned then return end
+	local list = reg.pinned_ids or {}
+	if pinned then
+		table.insert(list, 1, sid)
+	else
+		for i = #list, 1, -1 do
+			if list[i] == sid then table.remove(list, i) end
 		end
 	end
-	table.insert(list, 1, sid)
-	return true
+	reg.pinned_ids = list
+	save_registry(reg)
 end
 
-local function unpin_sess(reg: Registry, sid: string)
-	if type(reg.pinned_ids) ~= "table" then return end
-	local list = reg.pinned_ids :: { string }
-	for i = #list, 1, -1 do
-		if list[i] == sid then
-			table.remove(list, i)
-		end
-	end
-end
-
-local function remove_sess_from_cache(sid: string)
+local function forget_deleted(sid: string, revision: string)
+	local session = omp_by_id[sid]
+	if not session or session.revision ~= revision then return end
 	omp_by_id[sid] = nil
-	for _, list in omp_by_cwd do
-		if type(list) == "table" then
-			for i = #list, 1, -1 do
-				if tostring(list[i].id or "") == sid then
-					table.remove(list, i)
-				end
-			end
-		end
-	end
+	local list = omp_by_cwd[norm_path(session.cwd)]
+	local index = table.find(list, session)
+	if index then table.remove(list, index) end
 end
 
 local function session_roots(tabs: { TabInfo }, panes: { PaneInfo })
@@ -591,7 +578,7 @@ local function project_history(proj: Project, live: { [string]: boolean })
 		local id = tostring(session.id)
 		table.insert(rows, {
 			id = id, title = tostring(session.title or id),
-			duplicate = session.duplicate,
+			duplicate = session.duplicate, revision = session.revision,
 			when = ago(session.updatedAt), pinned = is_sess_pinned(cached_registry, id),
 		})
 	end
@@ -1042,6 +1029,90 @@ local function open_omp_history_picker(cx: WindowCx, proj: Project)
 	end)
 end
 
+local history_actions = {
+	["pin-sess"] = "Pin", ["unpin-sess"] = "Unpin", ["rename-sess"] = "Rename", ["del-sess"] = "Delete",
+}
+
+local function manage_history(cx: WindowCx, reg: Registry, verb: string, target: string)
+	local pid, sid, revision = target:match("^([^:]+):([^:]+):(%x+)$")
+	local failure = history_actions[verb] .. " failed"
+	local function reject(nx: WindowCx, reason: string)
+		nx:toast("error", failure, reason)
+		refresh_omp(nx)
+	end
+	local function resolve(nx: WindowCx, registry: Registry)
+		local project = pid and find_project_by_id(registry, pid)
+		local session = sid and omp_by_id[sid]
+		if not project or not session or session.revision ~= revision or norm_path(session.cwd) ~= project.key then
+			reject(nx, "Conversation changed. Refresh history and select it again.")
+		elseif live_sessions(nx.agents:list(), nx.session:panes())[sid] then
+			reject(nx, "This conversation is open. Close it before editing history.")
+		else
+			return session
+		end
+		return nil
+	end
+	local function run(now: WindowCx, registry: Registry, title: string?)
+		local session = resolve(now, registry)
+		if not session then return end
+		local op = if verb == "rename-sess" then "rename" elseif verb == "del-sess" then "delete" else "check"
+		-- Never unlink a pinned file if its pin store is already unwritable.
+		-- Preserve the pin until the file operation itself has succeeded.
+		if op == "delete" and is_sess_pinned(registry, sid) then
+			local ok, err = pcall(tern.kv.set, REGISTRY_KEY, registry)
+			if not ok then
+				now:toast("error", "Could not save projects", "Cannot remove this pin: " .. tostring(err))
+				return
+			end
+		end
+		local args = { "node", tern.plugin.dir .. "/manage-omp.mjs", op, session.file, revision }
+		if title then table.insert(args, title) end
+		local started, err = pcall(tern.process.run, args, { timeout_ms = 5000 }, function(res, nx)
+			if not nx then return end
+			if res.status ~= 0 then
+				reject(nx, if res.stderr ~= "" then res.stderr else "History operation interrupted. Refresh history and try again.")
+				return
+			end
+			if op ~= "check" then
+				if op == "delete" then
+					forget_deleted(sid, revision)
+					set_sess_pinned(load_registry(), sid, false)
+					sync_sidebar(nx)
+				end
+				refresh_omp(nx)
+				return
+			end
+			local latest = load_registry()
+			if not resolve(nx, latest) then return end
+			set_sess_pinned(latest, sid, verb == "pin-sess")
+			sync_sidebar(nx)
+		end)
+		if not started then reject(now, tostring(err)) end
+	end
+
+	if verb == "pin-sess" or verb == "unpin-sess" then run(cx, reg, nil); return end
+	local session = resolve(cx, reg)
+	if not session then return end
+	if verb == "rename-sess" then
+		cx:prompt({ value = session.title, placeholder = "Conversation title", icon = "pen", action = "Rename" }):next(function(value, _err, nx)
+			if not value or not nx then return end
+			local title = clean_name(value:gsub("%s+", " "))
+			if title == "" then reject(nx, "Enter a non-empty conversation title.")
+			elseif title ~= session.title then run(nx, load_registry(), title) end
+		end)
+	else
+		cx:pick({
+			placeholder = 'Delete "' .. session.title .. '"?', icon = "trash", action = "Choose",
+			items = {
+				{ id = "cancel", label = "Cancel", icon = "x" },
+				{ id = "confirm", label = "Delete permanently", detail = sid .. " · " .. session.title, icon = "trash" },
+			},
+		}):next(function(choice, _err, nx)
+			if choice and choice.id == "confirm" and nx then run(nx, load_registry(), nil) end
+		end)
+	end
+end
+
 -- A menu may outlive its row. Never open or recreate a session to resolve a stale block.
 local function resolve_block(cx: WindowCx, reg: Registry, target: string): (number?, ManagedSession?)
 	local pid, host, sid, tid, id = target:match("^([^:]+):(%d+):(%d+):(%d+):(%d+)$")
@@ -1186,67 +1257,8 @@ dispatch = function(ev, cx)
 		history_limits[rest] = nil
 		sync_sidebar(cx)
 		return true
-	elseif verb == "pin-sess" then
-		toggle_sess_pinned(reg, rest)
-		save_registry(reg)
-		sync_sidebar(cx)
-		return true
-	elseif verb == "rename-sess" then
-		local sess = omp_by_id[rest]
-		if sess and type(sess.file) == "string" then
-			local cur_title = tostring(sess.title or rest)
-			cx:prompt({ value = cur_title, placeholder = "Session title", icon = "pen", action = "Rename" }):next(function(new_val, _err, nx2)
-				if not nx2 then return end
-				local cleaned = if type(new_val) == "string" then new_val:gsub("%s+", " "):match("^%s*(.-)%s*$") else ""
-				if cleaned and cleaned ~= "" and cleaned ~= cur_title then
-					local mgr = tern.plugin.dir .. "/manage-omp.mjs"
-					tern.process.run({ "node", mgr, "rename", sess.file, cleaned }, { timeout_ms = 5000 }, function(res, nx3)
-						if res.status == 0 then
-							sess.title = cleaned
-							if nx3 then
-								sync_sidebar(nx3)
-								refresh_omp(nx3)
-							end
-						elseif nx3 then
-							nx3:toast("error", "Rename failed", res.stderr or "")
-						end
-					end)
-				end
-			end)
-		end
-		return true
-	elseif verb == "del-sess" then
-		local sess = omp_by_id[rest]
-		if sess and type(sess.file) == "string" then
-			local title = tostring(sess.title or rest)
-			cx:pick({
-				placeholder = "Delete \"" .. title .. "\"?",
-				icon = "trash",
-				action = "Delete",
-				items = {
-					{ id = "cancel", label = "Cancel", icon = "x" },
-					{ id = "confirm", label = "Delete permanently", detail = sess.file, icon = "trash" },
-				},
-			}):next(function(chosen, _err, nx2)
-				if chosen and chosen.id == "confirm" and nx2 then
-					local mgr = tern.plugin.dir .. "/manage-omp.mjs"
-					tern.process.run({ "node", mgr, "delete", sess.file }, { timeout_ms = 5000 }, function(res, nx3)
-						if res.status == 0 then
-							local r2 = load_registry()
-							unpin_sess(r2, rest)
-							save_registry(r2)
-							remove_sess_from_cache(rest)
-							if nx3 then
-								sync_sidebar(nx3)
-								refresh_omp(nx3)
-							end
-						elseif nx3 then
-							nx3:toast("error", "Delete failed", res.stderr or "")
-						end
-					end)
-				end
-			end)
-		end
+	elseif history_actions[verb] then
+		manage_history(cx, reg, verb, rest)
 		return true
 	end
 

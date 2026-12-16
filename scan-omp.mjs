@@ -1,14 +1,14 @@
 // Fast scanner for local omp session transcripts (~/.omp/agent/sessions/*/*.jsonl).
-// Outputs JSON: { byCwd: { [normCwd]: Array<{ id, file, cwd, title, updatedAt }> } }
+// Outputs JSON: { byCwd: { [normCwd]: Array<{ id, file, cwd, title, updatedAt, revision }> } }
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { HEAD_BYTES, readRecord } from './omp-record.mjs';
 
 const HOME = os.homedir();
 const IS_WIN = process.platform === "win32";
 const MAX_FILES_PER_DIR = 120;
-const HEAD_BYTES = 49152;
 // Scan backwards without decoding large message bodies or splitting UTF-8 characters.
 function latestTitle(fd, end) {
   const chunk = Buffer.allocUnsafe(65536);
@@ -55,12 +55,6 @@ function normPath(p) {
   if (s.length > 1 && s.endsWith("/")) s = s.replace(/\/+$/, "");
   if (IS_WIN) s = s.toLowerCase();
   return s;
-}
-
-function readSlice(fd, start, len) {
-  const buf = Buffer.allocUnsafe(len);
-  const bytesRead = fs.readSync(fd, buf, 0, len, start);
-  return buf.toString("utf8", 0, bytesRead);
 }
 
 function stripTags(text) {
@@ -137,8 +131,8 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
   try {
     fd = fs.openSync(filePath, "r");
     const size = stat.size;
-    const headStr = readSlice(fd, 0, Math.min(HEAD_BYTES, size));
-    const headLines = headStr.split(/\r?\n/);
+    const { head, revision } = readRecord(fd, filePath, stat);
+    const headLines = head.toString('utf8').split(/\r?\n/);
 
     let id = null;
     let cwd = "";
@@ -178,7 +172,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
     if (!title) title = id.slice(0, 8);
     if (title.length > 72) title = title.slice(0, 71) + "…";
 
-    return { id, file: filePath.replace(/\\/g, "/"), cwd, title, updatedAt: stat.mtimeMs || timestamp };
+    return { id, file: filePath.replace(/\\/g, "/"), cwd, title, revision, updatedAt: stat.mtimeMs || timestamp };
   } catch {
     skipped++;
     return null;

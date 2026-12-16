@@ -1,66 +1,58 @@
-// Safe file-level management for local omp session transcripts (~/.omp/agent/sessions/*/*.jsonl).
-// Usage:
-//   node manage-omp.mjs rename <filePath> <newTitle>
-//   node manage-omp.mjs delete <filePath>
-import fs from "node:fs";
-import path from "node:path";
-import os from "node:os";
+// node manage-omp.mjs check|rename|delete <file> <scanned revision> [new title]
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { readRecord } from './omp-record.mjs';
 
-const SESSIONS_ROOT = path.resolve(os.homedir(), ".omp", "agent", "sessions");
+const sessions = path.resolve(os.homedir(), '.omp', 'agent', 'sessions');
+const [, , op, file, revision, newTitle] = process.argv;
 
-function assertSafeSessionFile(rawPath) {
-  if (!rawPath || typeof rawPath !== "string") {
-    throw new Error("missing file path");
-  }
-  const resolved = path.resolve(rawPath);
-  const rel = path.relative(SESSIONS_ROOT, resolved);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new Error("path outside omp sessions directory");
-  }
-  if (!resolved.toLowerCase().endsWith(".jsonl")) {
-    throw new Error("not a .jsonl session file");
-  }
-  if (!fs.existsSync(resolved)) {
-    throw new Error("session file does not exist");
-  }
-  return resolved;
+function rename(fd, size) {
+  const title = newTitle?.replace(/\s+/g, ' ').trim();
+  if (!title) throw new Error('Enter a non-empty conversation title.');
+  const last = Buffer.allocUnsafe(1);
+  if (fs.readSync(fd, last, 0, 1, size - 1) !== 1) throw new Error('Short transcript read');
+  const line = JSON.stringify({ type: 'title', v: 1, title, source: 'user', updatedAt: new Date().toISOString() });
+  fs.appendFileSync(fd, `${last[0] === 10 ? '' : '\n'}${line}\n`);
 }
 
-const [, , op, rawFile, ...rest] = process.argv;
+function manage() {
+  const resolved = path.resolve(file);
+  const folder = path.dirname(resolved);
+  if (path.dirname(folder) !== sessions || !resolved.endsWith('.jsonl') ||
+      !fs.lstatSync(folder).isDirectory() || !fs.lstatSync(resolved).isFile()) {
+    throw new Error('Not a local OMP transcript.');
+  }
+
+  // Never create a missing file. Write only through the verified descriptor.
+  const flags = op === 'check' ? fs.constants.O_RDONLY : fs.constants.O_RDWR | fs.constants.O_APPEND;
+  const fd = fs.openSync(resolved, flags);
+  try {
+    const stat = fs.fstatSync(fd);
+    const current = readRecord(fd, resolved, stat).revision;
+    // An unlink takes a path, not a descriptor. Recheck the directory entry
+    // after reading the header, including edits made during that read.
+    const entry = fs.lstatSync(resolved);
+    if (current !== revision || entry.nlink !== 1 || !entry.isFile() ||
+        entry.dev !== stat.dev || entry.ino !== stat.ino || entry.size !== stat.size ||
+        entry.mtimeMs !== stat.mtimeMs || entry.ctimeMs !== stat.ctimeMs) {
+      throw new Error('Conversation changed. Refresh history and select it again.');
+    }
+    if (op === 'rename') rename(fd, stat.size);
+    else if (op === 'delete') fs.unlinkSync(resolved);
+    else if (op !== 'check') throw new Error('Unknown OMP history operation.');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 try {
-  const filePath = assertSafeSessionFile(rawFile);
-  if (op === "rename") {
-    const title = rest.join(" ").replace(/\s+/g, " ").trim();
-    if (!title) throw new Error("empty title");
-    const st = fs.statSync(filePath);
-    let prefix = "";
-    if (st.size > 0) {
-      const fd = fs.openSync(filePath, "r");
-      try {
-        const buf = Buffer.allocUnsafe(1);
-        fs.readSync(fd, buf, 0, 1, st.size - 1);
-        if (buf[0] !== 0x0a) prefix = "\n";
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
-    const line = JSON.stringify({
-      type: "title",
-      v: 1,
-      title,
-      source: "user",
-      updatedAt: new Date().toISOString(),
-    });
-    fs.appendFileSync(filePath, `${prefix}${line}\n`, "utf8");
-    process.stdout.write(JSON.stringify({ ok: true, op, title }));
-  } else if (op === "delete") {
-    fs.unlinkSync(filePath);
-    process.stdout.write(JSON.stringify({ ok: true, op }));
-  } else {
-    throw new Error(`unknown op: ${op}`);
-  }
-} catch (err) {
-  process.stderr.write(String(err?.message || err));
-  process.exit(1);
+  manage();
+  process.stdout.write(JSON.stringify({ ok: true, op }));
+} catch (error) {
+  const message = error.code === 'ENOENT' ? 'Conversation no longer available. Refresh history.'
+    : ['EACCES', 'EPERM'].includes(error.code) ? 'Access denied. Check file permissions and try again.'
+    : error.message;
+  process.stderr.write(message);
+  process.exitCode = 1;
 }
