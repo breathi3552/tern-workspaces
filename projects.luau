@@ -37,8 +37,8 @@ local function project_menu(project)
 		{ id = "open=" .. id, label = project.live and "Switch" or "Open" },
 		{ id = "rename=" .. id, label = "Rename" },
 	}
-	if project.can_close then
-		table.insert(items, { id = "close-sess=" .. id, label = "Close session" })
+	if project.close_target then
+		table.insert(items, { id = "close-sess=" .. project.close_target, label = "Close session", destructive = true })
 	end
 	table.insert(items, { id = "del-proj=" .. id, label = "Remove", destructive = true })
 	table.insert(items, "-")
