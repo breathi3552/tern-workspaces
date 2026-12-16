@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 // Tern starts programs with the Windows login environment, not the window's.
 // Apply the same sandbox to their environment without changing the executable,
@@ -56,4 +57,17 @@ export function waitForOmp(home) {
   execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
     `Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue | Where-Object ProcessName -eq omp | Wait-Process -Timeout 15; exit 0`,
   ], { cwd: home, windowsHide: true, timeout: 18000 });
+}
+
+// OMP represents folders beneath TEMP as -tmp-<relative path components>.
+export function transcript(lab, cwd, title, marker, id = randomUUID()) {
+  const dir = join(lab.home, '.omp', 'agent', 'sessions', '-tmp-projects-' + basename(cwd));
+  mkdirSync(dir, { recursive: true });
+  const timestamp = new Date().toISOString();
+  const path = join(dir, `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`);
+  writeFileSync(path, [
+    { type: 'session', version: 3, id, cwd, timestamp, title },
+    { type: 'message', id: '12345678', parentId: null, timestamp, message: { role: 'user', content: marker, timestamp: Date.now() } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  return { path, id };
 }
