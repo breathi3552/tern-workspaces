@@ -622,6 +622,11 @@ local function can_close(sessions: { ManagedSession }, target: ManagedSession): 
 	return false
 end
 
+-- A native menu can outlive its session. Keep the binding the user actually saw.
+local function launch_target(project: Project): string
+	return project.id .. ":" .. tostring(project.host) .. ":" .. tostring(project.session_id)
+end
+
 local function build_model(_cx: WindowCx)
 	local tabs, panes = {}, {}
 	for _, tab in cached_tabs do
@@ -638,16 +643,17 @@ local function build_model(_cx: WindowCx)
 	local projects = {}
 	for _, proj in cached_registry.projects do
 		local session = witnessed[proj.id]
+		local target = launch_target(proj)
 		local expanded = proj.expanded ~= false
 		table.insert(projects, {
 			id = proj.id, name = proj.name, cwd = proj.cwd,
+			launch_target = target,
 			current = session ~= nil and session.current,
 			live = session ~= nil, expanded = expanded,
 			counts = session and counts[session.id],
 			panes = if expanded and session then project_panes(session, tabs[session.id] or {}, panes) else {},
 			history = if expanded then project_history(proj, live) else nil,
-			close_target = if session and can_close(cached_sessions, session)
-				then proj.id .. ":" .. tostring(session.host) .. ":" .. tostring(session.id) else nil,
+			close_target = if session and can_close(cached_sessions, session) then target else nil,
 		})
 	end
 	return { projects = projects }
@@ -806,32 +812,61 @@ local function open_project(cx: WindowCx, proj: Project?)
 	end)
 end
 
-local function split_in_project(cx: WindowCx, proj: Project, command: string?)
-	in_project(cx, proj, function(s)
-		local launch = { cwd = proj.cwd, command = command }
-		local target = content_target(cx)
-		if target then
-			local pane = cx.session:pane(target)
-			local valid = false
-			for _, tab in cx.session:tabs() do
-				if pane and tab.id == pane.tab and tab.session == s.id then valid = true; break end
-			end
-			if valid then
-				local np = cx.layout:split(target, "right", launch)
-				if not np then error("Cannot split pane") end
-				cx.layout:focus(np)
-				return
-			end
+local function split_target(cx: WindowCx, session: ManagedSession): number?
+	local target = content_target(cx)
+	if not target then return nil end
+	local pane = cx.session:pane(target)
+	if not pane or not pane.tab or pane.floating or pane.parked then return nil end
+	for _, tab in cx.session:tabs() do
+		if tab.id == pane.tab and tab.session == session.id and tab.pane == target then return target end
+	end
+	return nil
+end
+
+local function launch_in_project(cx: WindowCx, proj: Project, start: (number?) -> ())
+	local host: ManagedHost? = nil
+	for _, machine in cx.hosts:list() do
+		if machine.id == proj.host or (not proj.host and machine.current and machine.kind == "local") then
+			host = machine
+			break
 		end
-		if not cx.layout:new_tab(launch) then error("Cannot open tab") end
+	end
+	if not host or host.state ~= "connected" or (not host.current and not proj.session_id) then
+		cx:toast("error", "Project host unavailable", "Connect to the project's host and try again.")
+		return
+	end
+	if host.kind == "local" and not tern.fs.exists(proj.cwd .. "/.") then
+		cx:toast("error", "Project folder unavailable", proj.cwd)
+		return
+	end
+	local host_id = host.id
+	in_project(cx, proj, function(s)
+		if s.host ~= host_id or s.id ~= proj.session_id then error("Project binding changed") end
+		start(split_target(cx, s))
+	end)
+end
+
+type Placement = "right" | "down" | "tab"
+
+local function split_in_project(cx: WindowCx, proj: Project, command: string?, placement: Placement?)
+	-- Creating a session already opens the requested shell in its first tab.
+	local first_shell = not proj.session_id and not command
+	launch_in_project(cx, proj, function(target)
+		if first_shell and target then return end
+		local launch = { cwd = proj.cwd, command = command }
+		if target and placement ~= "tab" then
+			local pane = cx.layout:split(target, placement or "right", launch)
+			if not pane then error("Cannot split pane") end
+			cx.layout:focus(pane)
+		elseif not cx.layout:new_tab(launch) then
+			error("Cannot open tab")
+		end
 	end)
 end
 
 local function run_builtin_in_project(cx: WindowCx, proj: Project, cmd_id: string)
-	in_project(cx, proj, function(s)
-		if s.tabs == 0 and not cx.layout:new_tab({ cwd = proj.cwd }) then error("Cannot open tab") end
-		local target = content_target(cx)
-		if target then cx.layout:focus(target) end
+	launch_in_project(cx, proj, function(target)
+		if not target and not cx.layout:new_tab({ cwd = proj.cwd }) then error("Cannot open tab") end
 		cx:command(cmd_id)
 	end)
 end
@@ -1015,20 +1050,19 @@ dispatch = function(ev, cx)
 	elseif verb == "open" then
 		open_project(cx, find_project_by_id(reg, rest))
 		return true
-	elseif verb == "new-term" then
-		local p = find_project_by_id(reg, rest)
-		if p then split_in_project(cx, p, nil) end
-		return true
-	elseif verb == "new-agent" then
-		local p = find_project_by_id(reg, rest)
-		if p then split_in_project(cx, p, omp_command(p.cwd, nil)) end
-		return true
-	elseif verb == "new-blk" then
-		local pid, block = rest:match("^([^:]+):(.+)$")
-		local cmd_id = block and BLOCK_ACTIONS[block]
-		local p = if pid then find_project_by_id(reg, pid) else nil
-		if p and cmd_id then
-			run_builtin_in_project(cx, p, cmd_id)
+	elseif verb == "launch" then
+		local target, pid, block = rest:match("^(([^:]+):[^:]+:[^:]+):(.+)$")
+		reconcile(cx, reg, cx.sessions:list())
+		local p = pid and find_project_by_id(reg, pid)
+		if not p or launch_target(p) ~= target then
+			cx:toast("error", "Project changed", "Reopen the project menu to choose a destination.")
+			sync_sidebar(cx)
+		elseif block == "Terminal" then
+			split_in_project(cx, p, nil)
+		elseif block == "Agent" then
+			split_in_project(cx, p, omp_command(p.cwd, nil))
+		elseif block and BLOCK_ACTIONS[block] then
+			run_builtin_in_project(cx, p, BLOCK_ACTIONS[block])
 		end
 		return true
 	elseif verb == "rename" then
@@ -1343,61 +1377,27 @@ for _, ev_name in { "tab_created", "tab_closed", "pane_created", "title", "cwd" 
 	end)
 end
 
--- Strict Root-Locked Native Command Overrides
-tern.override("new_tab", function(cx)
-	local p = active_project(cx)
-	if not p then return false end
-	cx.layout:new_tab({ cwd = p.cwd })
-	return true
-end)
-
-tern.override("new_shell_block", function(cx)
-	local p = active_project(cx)
-	if not p then return false end
-	local target = content_target(cx)
-	if target then
-		cx.layout:split(target, "right", { cwd = p.cwd })
-	else
-		cx.layout:new_tab({ cwd = p.cwd })
-	end
-	return true
-end)
-
-tern.override("new_agent_block", function(cx)
-	local p = active_project(cx)
-	if not p then return false end
-	local cmd = omp_command(p.cwd, nil)
-	local target = content_target(cx)
-	if target then
-		local np = cx.layout:split(target, "right", { cwd = p.cwd, command = cmd })
-		if np then cx.layout:focus(np) end
-	else
-		cx.layout:new_tab({ cwd = p.cwd, command = cmd })
-	end
-	return true
-end)
-
-tern.override("split_right", function(cx)
-	local p = active_project(cx)
-	if not p then return false end
-	local target = content_target(cx)
-	if target then
-		cx.layout:split(target, "right", { cwd = p.cwd })
+-- Override errors fall through to Tern, which can start work in the wrong directory.
+local function root_command(id: string, placement: Placement)
+	tern.override(id, function(cx)
+		local ok, handled = pcall(function()
+			local project = active_project(cx)
+			if not project then return false end
+			local command = if id == "new_agent_block" then omp_command(project.cwd, nil) else nil
+			split_in_project(cx, project, command, placement)
+			return true
+		end)
+		if ok then return handled end
+		cx:toast("error", "Project launch failed", tostring(handled))
 		return true
-	end
-	return false
-end)
+	end)
+end
 
-tern.override("split_down", function(cx)
-	local p = active_project(cx)
-	if not p then return false end
-	local target = content_target(cx)
-	if target then
-		cx.layout:split(target, "down", { cwd = p.cwd })
-		return true
-	end
-	return false
-end)
+root_command("new_tab", "tab")
+root_command("new_shell_block", "right")
+root_command("new_agent_block", "right")
+root_command("split_right", "right")
+root_command("split_down", "down")
 
 -- Commands & Shortcuts
 tern.command({

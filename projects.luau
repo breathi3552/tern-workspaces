@@ -18,14 +18,15 @@ local function menu(ui, items, anchor)
 	end
 end
 
-local function new_items(id)
+local function new_items(project)
+	local prefix = "launch=" .. project.launch_target .. ":"
 	local items = {
-		{ id = "new-agent=" .. id, label = "Agent" },
-		{ id = "new-term=" .. id, label = "Terminal" },
+		{ id = prefix .. "Agent", label = "Agent" },
+		{ id = prefix .. "Terminal", label = "Terminal" },
 		"-",
 	}
 	for _, label in { "Browser", "Note", "Database", "Notebook", "Board", "Canvas", "Task Manager", "Screen", "Git" } do
-		table.insert(items, { id = "new-blk=" .. id .. ":" .. label, label = label })
+		table.insert(items, { id = prefix .. label, label = label })
 	end
 	return items
 end
@@ -41,7 +42,7 @@ local function project_menu(project)
 	end
 	table.insert(items, { id = "del-proj=" .. id, label = "Remove", destructive = true })
 	table.insert(items, "-")
-	for _, item in new_items(id) do table.insert(items, item) end
+	for _, item in new_items(project) do table.insert(items, item) end
 	return items
 end
 
@@ -125,7 +126,7 @@ local function project_row(ui, rows, project)
 			end
 		end
 	end
-	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project.id) end))
+	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project) end))
 	if not project.expanded then return end
 	for _, pane in project.panes do pane_row(ui, group, project, pane) end
 	local history = project.history
