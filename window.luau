@@ -68,17 +68,21 @@ local function base_name(p: string): string
 	return s:match("([^\\/]+)$") or s
 end
 
-local function storage_failure(key: string, saving: boolean, detail: any)
-	local title = if saving then "Could not save projects" else "Could not read projects"
-	local message = key .. ": " .. tostring(detail)
-	tern.timer(1, function(cx) if cx then cx:toast("error", title, message) end end)
-	error(title .. ": " .. message)
+-- Report in the originating callback: a thrown handler error also produces
+-- a native diagnostic, which can displace a deferred, actionable toast.
+local last_read_error: string? = nil
+local function read_failure(cx: WindowCx, detail: any)
+	local message = tostring(detail):match("^[^\r\n]+") or tostring(detail)
+	if message ~= last_read_error then cx:toast("error", "Could not read projects", message) end
+	last_read_error = message
 end
 
-local function storage(fn: any, key: string, ...: any): any
-	local ok, result = pcall(fn, key, ...)
-	if not ok then storage_failure(key, fn == tern.kv.set, result) end
-	return result
+local function write_storage(cx: WindowCx, key: string, value: any): boolean
+	local ok, err = pcall(tern.kv.set, key, value)
+	if not ok then
+		cx:toast("error", "Could not save projects", tostring(err):match("^[^\r\n]+"))
+	end
+	return ok
 end
 
 local function clean_name(name: string): string
@@ -101,12 +105,12 @@ local function project_name(cx: WindowCx, reg: Registry, value: string, except: 
 	return name
 end
 
-local function save_registry(reg: Registry)
-	storage(tern.kv.set, REGISTRY_KEY, reg)
+local function save_registry(cx: WindowCx, reg: Registry): boolean
+	return write_storage(cx, REGISTRY_KEY, reg)
 end
 
 -- Reserve all original names before assigning suffixes to legacy duplicates.
-local function migrate_project_names(reg: Registry)
+local function migrate_project_names(reg: Registry): boolean
 	local owners = {}
 	local changed = false
 	for _, p in reg.projects do
@@ -128,25 +132,31 @@ local function migrate_project_names(reg: Registry)
 			p.name, changed = name, true
 		end
 	end
-	if changed then save_registry(reg) end
+	return changed
 end
 
 local names_checked = false
-local function load_registry(): Registry
-	local val = storage(tern.kv.get, REGISTRY_KEY)
+local function load_registry(cx: WindowCx, background: boolean?): Registry?
+	-- Coalesce background failures, but give each user action fresh feedback.
+	if not background then last_read_error = nil end
+	local ok, val = pcall(tern.kv.get, REGISTRY_KEY)
+	if not ok then read_failure(cx, val); return nil end
 	if val == nil then val = { projects = {} } end
 	if type(val) ~= "table" or type(val.projects) ~= "table" then
-		storage_failure(REGISTRY_KEY, false, "Invalid project registry")
+		read_failure(cx, "Invalid project registry")
+		return nil
 	end
 	for i, p in val.projects do
 		if type(i) ~= "number" or type(p) ~= "table" or type(p.id) ~= "string"
 			or type(p.cwd) ~= "string" or type(p.key) ~= "string" or type(p.name) ~= "string"
 			or type(p.session_name) ~= "string" then
-			storage_failure(REGISTRY_KEY, false, "Invalid project record: " .. tostring(i))
+			read_failure(cx, "Invalid project record: " .. tostring(i))
+			return nil
 		end
 	end
+	last_read_error = nil
 	if not names_checked then
-		migrate_project_names(val)
+		if migrate_project_names(val) and not save_registry(cx, val) then return nil end
 		names_checked = true
 	end
 	return val
@@ -156,9 +166,10 @@ local function sidebar_key(cx: WindowCx): string
 	return "sidebar:v2:" .. cx:window_key()
 end
 
-local function sidebar_visible(cx: WindowCx): boolean
-	local val = storage(tern.kv.get, sidebar_key(cx))
-	if val == nil then val = storage(tern.kv.get, LEGACY_SIDEBAR_KEY) end
+local function sidebar_visible(cx: WindowCx): boolean?
+	local ok, val = pcall(tern.kv.get, sidebar_key(cx))
+	if ok and val == nil then ok, val = pcall(tern.kv.get, LEGACY_SIDEBAR_KEY) end
+	if not ok then read_failure(cx, val); return nil end
 	return val == nil or val.visible ~= false
 end
 
@@ -184,8 +195,8 @@ local function is_sess_pinned(reg: Registry, sid: string): boolean
 	return false
 end
 
-local function set_sess_pinned(reg: Registry, sid: string, pinned: boolean)
-	if is_sess_pinned(reg, sid) == pinned then return end
+local function set_sess_pinned(cx: WindowCx, reg: Registry, sid: string, pinned: boolean): boolean
+	if is_sess_pinned(reg, sid) == pinned then return true end
 	local list = reg.pinned_ids or {}
 	if pinned then
 		table.insert(list, 1, sid)
@@ -195,7 +206,7 @@ local function set_sess_pinned(reg: Registry, sid: string, pinned: boolean)
 		end
 	end
 	reg.pinned_ids = list
-	save_registry(reg)
+	return save_registry(cx, reg)
 end
 
 local function forget_deleted(sid: string, revision: string)
@@ -233,7 +244,7 @@ end
 local witnessed: { [string]: ManagedSession } = {}
 local startup_ids: { [string]: number } = {}
 local first_snapshot = true
-local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession }, tabs: { TabInfo }?, panes: { PaneInfo }?)
+local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession }, tabs: { TabInfo }?, panes: { PaneInfo }?): boolean
 	-- Tern can show a transient session with the same name and cwd before
 	-- restoring the daemon. It must not erase the pre-restart IDs.
 	if first_snapshot then
@@ -322,20 +333,21 @@ local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession
 			changed = true
 		end
 	end
-	if changed then save_registry(reg) end
+	if changed and not save_registry(cx, reg) then return false end
 	witnessed = bound
+	return true
 end
 
-local function active_project(cx: WindowCx): Project?
+local function active_project(cx: WindowCx): (Project?, boolean)
 	local ok, cur = pcall(function() return cx.sessions:current() end)
-	if not ok or not cur then return nil end
-	local reg = load_registry()
-	reconcile(cx, reg, cx.sessions:list())
+	if not ok or not cur then return nil, true end
+	local reg = load_registry(cx)
+	if not reg or not reconcile(cx, reg, cx.sessions:list()) then return nil, false end
 	for _, p in reg.projects do
 		local live = witnessed[p.id]
-		if live and live.id == cur.id and live.host == cur.host then return p end
+		if live and live.id == cur.id and live.host == cur.host then return p, true end
 	end
-	return nil
+	return nil, true
 end
 
 local function is_home_dir(cwd: string): boolean
@@ -394,8 +406,8 @@ local function add_project(cx: WindowCx, cwd: string, host: number): Project?
 		cx:toast("error", "Project name required", "Enter a folder path with a non-empty name.")
 		return nil
 	end
-	local reg = load_registry()
-	reconcile(cx, reg, cx.sessions:list())
+	local reg = load_registry(cx)
+	if not reg or not reconcile(cx, reg, cx.sessions:list()) then return nil end
 	local existing = find_project_by_key(reg, key)
 	if existing and existing.host and existing.host ~= host then
 		cx:toast("error", "Folder already registered on another host", existing.name)
@@ -426,7 +438,7 @@ local function add_project(cx: WindowCx, cwd: string, host: number): Project?
 		end
 	end
 	if not existing then table.insert(reg.projects, project) end
-	if changed then save_registry(reg) end
+	if changed and not save_registry(cx, reg) then return nil end
 	if current and project.session_id == current.id and project.host == current.host then
 		startup_ids[project.id] = nil
 		witnessed[project.id] = current
@@ -522,8 +534,9 @@ end
 
 local statuses: { [number]: EvaluatedStatus } = {}
 local counts: { [number]: { [string]: number } } = {}
-local function update_snapshot(cx: WindowCx)
-	local reg = load_registry()
+local function update_snapshot(cx: WindowCx): boolean
+	local reg = load_registry(cx, true)
+	if not reg then return false end
 	cached_sessions = cx.sessions:list()
 	local ok_a, ags = pcall(function() return cx.agents:list() end)
 	if ok_a and type(ags) == "table" then
@@ -531,7 +544,7 @@ local function update_snapshot(cx: WindowCx)
 	end
 	cached_panes = cx.session:panes()
 	cached_tabs = cx.session:tabs()
-	reconcile(cx, reg, cached_sessions, cached_tabs, cached_panes)
+	if not reconcile(cx, reg, cached_sessions, cached_tabs, cached_panes) then return false end
 	cached_registry = reg
 	local previous_focus = cached_focused_pane
 	cached_focused_pane = content_target(cx)
@@ -568,6 +581,7 @@ local function update_snapshot(cx: WindowCx)
 		end
 	end
 	pcall(tern.chrome.refresh)
+	return true
 end
 
 local function live_sessions(agents: { AgentBlock }, panes: { PaneInfo }): { [string]: boolean }
@@ -741,16 +755,17 @@ local function unmount_sidebar()
 	tern.ui.unmount("projects")
 end
 
-local function sync_sidebar(cx: WindowCx, reveal: boolean?)
+local function sync_sidebar(cx: WindowCx, reveal: boolean?): boolean
 	local window = cx:window_key()
 	if restored_window ~= window then
-		restored_window = window
-		reveal = reveal or sidebar_visible(cx)
+		if not reveal then reveal = sidebar_visible(cx) end
+		if reveal == nil then return false end
 		if mounted and not reveal then unmount_sidebar() end
 	end
-	update_snapshot(cx)
-	if mounted then tern.ui.update("projects", build_model(cx)); return end
-	if not reveal then return end
+	if not update_snapshot(cx) then return false end
+	restored_window = window
+	if mounted then tern.ui.update("projects", build_model(cx)); return true end
+	if not reveal then return true end
 	tern.ui.mount("projects", {
 		ui = "projects", slot = "sidebar.panel", model = build_model(cx),
 		event = dispatch,
@@ -760,11 +775,11 @@ local function sync_sidebar(cx: WindowCx, reveal: boolean?)
 		end,
 	})
 	mounted = true
+	return true
 end
 
 local function hide_sidebar(cx: WindowCx)
-	storage(tern.kv.set, sidebar_key(cx), { visible = false })
-	unmount_sidebar()
+	if write_storage(cx, sidebar_key(cx), { visible = false }) then unmount_sidebar() end
 end
 
 -- Only an explicit reveal may change the user's tab layout. A mounted
@@ -775,8 +790,7 @@ local function show_sidebar(cx: WindowCx, toggle: boolean?)
 	if toggle and mounted and not top_tabs and not auto_hide then hide_sidebar(cx); return end
 	if top_tabs then cx:action("toggle_tab_orientation") end
 	if auto_hide then cx:action("toggle_sidebar") end
-	sync_sidebar(cx, true)
-	storage(tern.kv.set, sidebar_key(cx), { visible = true })
+	if sync_sidebar(cx, true) then write_storage(cx, sidebar_key(cx), { visible = true }) end
 end
 
 local function toggle_sidebar(cx: WindowCx)
@@ -786,10 +800,13 @@ end
 local scan_pending = false
 local last_skipped = 0
 local function refresh_omp(cx: WindowCx?)
+	if not cx then return end
 	if scanning_omp then scan_pending = true; return end
+	local reg = load_registry(cx, true)
+	if not reg then return end
 	local scanner = tern.plugin.dir .. "/scan-omp.mjs"
 	local args = { "node", scanner, "--cache-dir=" .. tern.plugin.data .. "/history-index" }
-	for _, sid in load_registry().pinned_ids or {} do table.insert(args, sid) end
+	for _, sid in reg.pinned_ids or {} do table.insert(args, sid) end
 	scanning_omp = true
 	local started, err = pcall(tern.process.run, args, { timeout_ms = 8000 }, function(res, next_cx)
 		scanning_omp = false
@@ -852,9 +869,10 @@ local function schedule_sync(cx: WindowCx)
 end
 
 local function ensure_project_session(cx: WindowCx, proj: Project): ManagedSession?
-	local reg = load_registry()
+	local reg = load_registry(cx)
+	if not reg then return nil end
 	local sessions = cx.sessions:list()
-	reconcile(cx, reg, sessions)
+	if not reconcile(cx, reg, sessions) then return nil end
 	local stored = find_project_by_id(reg, proj.id)
 	if not stored then error("Project no longer available") end
 	local session = witnessed[stored.id]
@@ -876,7 +894,7 @@ local function ensure_project_session(cx: WindowCx, proj: Project): ManagedSessi
 		stored.session_id, stored.host, stored.session_name = created.id, created.host, created.name
 		stored.rejected_sessions = nil
 		stored.explicit_binding = true
-		save_registry(reg)
+		if not save_registry(cx, reg) then return nil end
 		-- Launchers validate their original selection against the resulting session.
 		proj.session_id, proj.host, proj.session_name = created.id, created.host, created.name
 		startup_ids[stored.id] = nil
@@ -888,8 +906,9 @@ end
 local function in_project(cx: WindowCx, proj: Project, run: (ManagedSession) -> ())
 	local ok, err = pcall(function()
 		local session = ensure_project_session(cx, proj)
+		if not session then return end
 		local current = cx.sessions:current()
-		if not session or not current or current.id ~= session.id or current.host ~= session.host then error("Session not active") end
+		if not current or current.id ~= session.id or current.host ~= session.host then error("Session not active") end
 		run(session)
 	end)
 	if not ok then cx:toast("error", "Project action failed", tostring(err)) end
@@ -968,7 +987,9 @@ end
 
 local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
 	if not sid:match("^[%w_%-]+$") then cx:toast("error", "Invalid session ID", sid); return end
-	local project = find_project_by_id(load_registry(), proj.id)
+	local reg = load_registry(cx)
+	if not reg then return end
+	local project = find_project_by_id(reg, proj.id)
 	local session = omp_by_id[sid]
 	if not project or not session or norm_path(session.cwd) ~= project.key or not tern.fs.exists(session.file) then
 		cx:toast("error", "OMP conversation no longer available", "Refresh history and select another conversation.")
@@ -1031,7 +1052,8 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 	for _, machine in cx.hosts:list() do
 		if machine.kind == "local" then desktop = machine.id; break end
 	end
-	local reg = load_registry()
+	local reg = load_registry(cx)
+	if not reg then return end
 	local existing_keys: { [string]: boolean } = {}
 	for _, p in reg.projects do existing_keys[p.key] = true end
 
@@ -1087,7 +1109,9 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 end
 
 local function open_omp_history_picker(cx: WindowCx, proj: Project)
-	local hist = available_history(load_registry(), proj, live_sessions(cx.agents:list(), cx.session:panes()))
+	local reg = load_registry(cx)
+	if not reg then return end
+	local hist = available_history(reg, proj, live_sessions(cx.agents:list(), cx.session:panes()))
 	if type(hist) ~= "table" or #hist == 0 then
 		cx:toast("info", "暂无历史会话", proj.name .. " 下还没有可恢复的 omp 记录")
 		return
@@ -1157,15 +1181,16 @@ local function manage_history(cx: WindowCx, reg: Registry, verb: string, target:
 			if op ~= "check" then
 				if op == "delete" then
 					forget_deleted(sid, revision)
-					set_sess_pinned(load_registry(), sid, false)
+					local latest = load_registry(nx)
+					if not latest or not set_sess_pinned(nx, latest, sid, false) then return end
 					sync_sidebar(nx)
 				end
 				refresh_omp(nx)
 				return
 			end
-			local latest = load_registry()
-			if not resolve(nx, latest) then return end
-			set_sess_pinned(latest, sid, verb == "pin-sess")
+			local latest = load_registry(nx)
+			if not latest or not resolve(nx, latest) then return end
+			if not set_sess_pinned(nx, latest, sid, verb == "pin-sess") then return end
 			sync_sidebar(nx)
 		end)
 		if not started then reject(now, tostring(err)) end
@@ -1179,7 +1204,10 @@ local function manage_history(cx: WindowCx, reg: Registry, verb: string, target:
 			if not value or not nx then return end
 			local title = clean_name(value:gsub("%s+", " "))
 			if title == "" then reject(nx, "Enter a non-empty conversation title.")
-			elseif title ~= session.title then run(nx, load_registry(), title) end
+			elseif title ~= session.title then
+				local latest = load_registry(nx)
+				if latest then run(nx, latest, title) end
+			end
 		end)
 	else
 		cx:pick({
@@ -1189,7 +1217,10 @@ local function manage_history(cx: WindowCx, reg: Registry, verb: string, target:
 				{ id = "confirm", label = "Delete permanently", detail = sid .. " · " .. session.title, icon = "trash" },
 			},
 		}):next(function(choice, _err, nx)
-			if choice and choice.id == "confirm" and nx then run(nx, load_registry(), nil) end
+			if choice and choice.id == "confirm" and nx then
+				local latest = load_registry(nx)
+				if latest then run(nx, latest, nil) end
+			end
 		end)
 	end
 end
@@ -1219,6 +1250,7 @@ dispatch = function(ev, cx)
 		hide_sidebar(cx)
 		return true
 	elseif cmd == "refresh-all" then
+		last_read_error = nil
 		refresh_omp(cx)
 		sync_sidebar(cx)
 		return true
@@ -1229,14 +1261,14 @@ dispatch = function(ev, cx)
 
 	local verb, rest = cmd:match("^([^=]+)=(.+)$")
 	if not verb or not rest then return false end
-	local reg = load_registry()
+	local reg = load_registry(cx)
+	if not reg then return true end
 
 	if verb == "toggle" then
 		local p = find_project_by_id(reg, rest)
 		if p then
 			p.expanded = not (p.expanded ~= false)
-			save_registry(reg)
-			sync_sidebar(cx)
+			if save_registry(cx, reg) then sync_sidebar(cx) end
 		end
 		return true
 	elseif verb == "open" then
@@ -1244,7 +1276,7 @@ dispatch = function(ev, cx)
 		return true
 	elseif verb == "launch" then
 		local target, pid, block = rest:match("^(([^:]+):[^:]+:[^:]+):(.+)$")
-		reconcile(cx, reg, cx.sessions:list())
+		if not reconcile(cx, reg, cx.sessions:list()) then return true end
 		local p = pid and find_project_by_id(reg, pid)
 		if not p or launch_target(p) ~= target then
 			cx:toast("error", "Project changed", "Reopen the project menu to choose a destination.")
@@ -1267,14 +1299,14 @@ dispatch = function(ev, cx)
 		if p then
 			cx:prompt({ value = p.name, placeholder = "Project name", action = "Rename" }):next(function(new_val, _err, nx2)
 				if new_val and nx2 then
-					local r2 = load_registry()
+					local r2 = load_registry(nx2)
+					if not r2 then return end
 					local p2 = find_project_by_id(r2, p.id)
 					if p2 then
 						local name = project_name(nx2, r2, new_val, p2)
 						if not name or name == p2.name then return end
 						p2.name = name
-						save_registry(r2)
-						sync_sidebar(nx2)
+						if save_registry(nx2, r2) then sync_sidebar(nx2) end
 					end
 				end
 			end)
@@ -1283,7 +1315,7 @@ dispatch = function(ev, cx)
 	elseif verb == "close-sess" then
 		local pid, host, sid = rest:match("^(.+):(%d+):(%d+)$")
 		local sessions = cx.sessions:list()
-		reconcile(cx, reg, sessions)
+		if not reconcile(cx, reg, sessions) then return true end
 		local target = pid and witnessed[pid]
 		if not target or target.id ~= tonumber(sid) or target.host ~= tonumber(host) or not can_close(sessions, target) then
 			cx:toast("error", "Session no longer available", "Refresh Projects and select the session again.")
@@ -1299,7 +1331,7 @@ dispatch = function(ev, cx)
 		for i, item in reg.projects do
 			if item.id == rest then
 				table.remove(reg.projects, i)
-				save_registry(reg)
+				if not save_registry(cx, reg) then return true end
 				break
 			end
 		end
@@ -1380,7 +1412,16 @@ tern.files.button({
 	icon = "history",
 	run = function(files: FilesInfo, cx: WindowCx)
 		local root = norm_path(files.root)
-		local project = if root == "" then active_project(cx) else find_project_by_key(load_registry(), root)
+		local project = nil
+		if root == "" then
+			local current, ok = active_project(cx)
+			if not ok then return end
+			project = current
+		else
+			local reg = load_registry(cx)
+			if not reg then return end
+			project = find_project_by_key(reg, root)
+		end
 		if project then open_omp_history_picker(cx, project)
 		else cx:toast("info", "Add this folder as a project first", files.root or "") end
 	end,
@@ -1477,7 +1518,8 @@ end
 local function root_command(id: string, placement: Placement)
 	tern.override(id, function(cx)
 		local ok, handled = pcall(function()
-			local project = active_project(cx)
+			local project, available = active_project(cx)
+			if not available then return true end
 			if not project then return false end
 			local command = if id == "new_agent_block" then omp_command(project.cwd, nil) else nil
 			split_in_project(cx, project, command, placement)
@@ -1520,7 +1562,8 @@ tern.command({
 	icon = "history",
 	keys = { if tern.runtime.os == "macos" then "cmd+alt+h" else "ctrl+alt+h" },
 	run = function(cx)
-		local p = active_project(cx)
+		local p, ok = active_project(cx)
+		if not ok then return end
 		if p then
 			open_omp_history_picker(cx, p)
 		else
@@ -1536,13 +1579,16 @@ tern.command({
 	keys = { if tern.runtime.os == "macos" then "cmd+alt+p" else "ctrl+alt+p" },
 	run = function(cx)
 		local items: { PickItem } = {}
-		for _, p in load_registry().projects do
+		local reg = load_registry(cx)
+		if not reg then return end
+		for _, p in reg.projects do
 			table.insert(items, { id = p.id, label = p.name, detail = p.cwd })
 		end
 		if #items == 0 then open_add_picker(cx, nil); return end
 		cx:pick({ items = items, placeholder = "Switch project" }):next(function(choice, _, nx)
 			if not choice or not nx then return end
-			open_project(nx, find_project_by_id(load_registry(), choice.id))
+			local latest = load_registry(nx)
+			if latest then open_project(nx, find_project_by_id(latest, choice.id)) end
 		end)
 	end,
 })

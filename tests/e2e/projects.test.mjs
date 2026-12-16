@@ -126,6 +126,8 @@ desktop('project storage errors preserve registration and permit retry', async l
   writeFileSync(file, damaged);
   await w.click('Collapse Atlas', 'Button');
   await w.visible('Could not read projects');
+  // Repeated reads of the same damaged file must not obscure the next failure.
+  await w.click('Refresh projects', 'Button');
   assert.equal(readFileSync(file, 'utf8'), damaged);
   await w.visible('Collapse Atlas', 'Button');
 
