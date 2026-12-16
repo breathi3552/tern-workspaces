@@ -33,20 +33,18 @@ local refresh_timer: TimerHandle? = nil
 type PaneOutcome = {
 	state: "done" | "failed",
 	unseen: boolean,
-	at: number,
 }
 
 type EvaluatedStatus = {
-	rank: number, -- 5=waiting, 4=working, 3=failed, 2=done, 1=idle
 	kind: "waiting" | "working" | "failed" | "done" | "idle",
 	icon: string,
-	tone: string,
 	text: string,
 	unseen: boolean,
 	is_agent: boolean,
 }
 
 local pane_outcomes: { [number]: PaneOutcome } = {}
+local working_since: { [number]: number } = {}
 local running_tick_timer: TimerHandle? = nil
 
 -- In-memory snapshot for pure chrome formatters (< 0.1ms)
@@ -423,98 +421,70 @@ local function add_project(cx: WindowCx, cwd: string): Project?
 end
 
 local function fmt_elapsed(ms: number): string
-	local sec = math.max(1, math.floor(ms / 1000))
+	local sec = math.max(0, math.floor(ms / 1000))
 	if sec < 60 then return tostring(sec) .. "s" end
 	local min = math.floor(sec / 60)
 	if min < 60 then return tostring(min) .. "m" end
 	return tostring(math.floor(min / 60)) .. "h"
 end
 
-local function eval_pane_status(p: PaneInfo, ag: AgentBlock?, focused_pane: number?): EvaluatedStatus
-	local is_focused = (focused_pane ~= nil and p.pane == focused_pane)
+local function eval_pane_status(p: PaneInfo, ag: AgentBlock?): EvaluatedStatus
 	local is_agent = (ag ~= nil) or (p.kind == "agent")
-	local outcome = pane_outcomes[p.pane]
+	-- An explicit turn result wins over a still-running command or a stale
+	-- agent snapshot. Only the next active turn can supersede it.
+	local outcome = if is_agent then pane_outcomes[p.pane] else nil
+	if outcome then
+		return {
+			kind = outcome.state,
+			icon = if outcome.state == "failed" then "x" else "check",
+			text = "",
+			unseen = outcome.unseen,
+			is_agent = true,
+		}
+	end
 
-	-- 1. Waiting for user confirmation / input
 	if ag and ag.state == "waiting_input" then
 		return {
-			rank = 5,
 			kind = "waiting",
 			icon = "warn",
-			tone = "warning",
 			text = "",
-			unseen = true,
+			unseen = false,
 			is_agent = true,
 		}
 	end
 
-	-- 2. Actively running (agent working OR terminal command executing)
 	if (ag and ag.state == "working") or (not is_agent and (p.busy == true or p.running ~= nil)) then
-		local elapsed = if p.running and type(p.running.ms) == "number" and p.running.ms >= 1000
-			then fmt_elapsed(p.running.ms)
-			else ""
+		local elapsed = if is_agent then tern.now() - working_since[p.pane] else p.running and p.running.ms
 		return {
-			rank = 4,
 			kind = "working",
 			icon = "activity",
-			tone = "accent",
-			text = elapsed,
+			text = if elapsed then fmt_elapsed(elapsed) else "",
 			unseen = false,
 			is_agent = is_agent,
 		}
 	end
 
-	-- 3. Finished with failure
-	local cmd_failed = (p.last ~= nil and p.last.status ~= 0 and p.alert == true)
-	local proc_failed = (p.error ~= nil and p.error ~= "") or (p.exited ~= nil and p.exited ~= 0)
-	if (outcome and outcome.state == "failed") or proc_failed or cmd_failed then
-		local unseen = if outcome then outcome.unseen else (p.alert == true)
+	-- A terminal alert can come from a command or a bell; it does not
+	-- establish the result of an Agent turn.
+	local alert = not is_agent and p.alert == true
+	local failed = (p.error ~= nil and p.error ~= "") or (p.exited ~= nil and p.exited ~= 0)
+		or (alert and p.last ~= nil and p.last.status ~= 0)
+	if failed or alert then
 		return {
-			rank = 3,
-			kind = "failed",
-			icon = "x",
-			tone = "error",
+			kind = if failed then "failed" else "done",
+			icon = if failed then "x" else "check",
 			text = "",
-			unseen = unseen,
+			unseen = alert,
 			is_agent = is_agent,
 		}
 	end
 
-	-- 4. Finished successfully
-	local cmd_done_alert = (p.alert == true)
-	if (outcome and outcome.state == "done") or cmd_done_alert then
-		local unseen = if outcome then outcome.unseen else (p.alert == true)
-		return {
-			rank = 2,
-			kind = "done",
-			icon = "check",
-			tone = "success",
-			text = "",
-			unseen = unseen,
-			is_agent = is_agent,
-		}
-	end
-
-	-- 5. Open & idle (distinguish Agent/OMP vs regular shell)
-	if is_agent then
-		return {
-			rank = 1,
-			kind = "idle",
-			icon = "app-omp",
-			tone = if is_focused then "accent" else "info",
-			text = "",
-			unseen = false,
-			is_agent = true,
-		}
-	end
 	return {
-		rank = 1,
 		kind = "idle",
-		icon = "terminal",
-		tone = if is_focused then "accent" else "info",
+		icon = if is_agent then "app-omp" else "terminal",
 		text = "",
 		unseen = false,
-		is_agent = false,
+		is_agent = is_agent,
 	}
 end
 
@@ -531,7 +501,7 @@ local function close_legacy_projects(cx: WindowCx)
 end
 
 local statuses: { [number]: EvaluatedStatus } = {}
-local counts: { [number]: { fail: number, wait: number, work: number, done_new: number } } = {}
+local counts: { [number]: { [string]: number } } = {}
 local function update_snapshot(cx: WindowCx)
 	local reg = load_registry()
 	cached_sessions = cx.sessions:list()
@@ -559,14 +529,19 @@ local function update_snapshot(cx: WindowCx)
 		end
 		local sid = pane.tab and by_tab[pane.tab]
 		if sid and (by_pane[pane.pane] or pane.kind == "agent") then
-			local st = eval_pane_status(pane, by_pane[pane.pane], cached_focused_pane)
+			local agent = by_pane[pane.pane]
+			if agent and agent.state == "working" and not working_since[pane.pane] and not pane_outcomes[pane.pane] then
+				-- A window can first see an Agent mid-turn, e.g. after plugin reload.
+				working_since[pane.pane] = tern.now()
+			end
+			local st = eval_pane_status(pane, agent)
 			statuses[pane.pane] = st
-			local c = counts[sid] or { fail = 0, wait = 0, work = 0, done_new = 0 }
-			if st.kind == "failed" then c.fail += 1
-			elseif st.kind == "waiting" then c.wait += 1
-			elseif st.kind == "working" then c.work += 1
-			elseif st.kind == "done" and st.unseen then c.done_new += 1 end
-			counts[sid] = c
+			if st.kind ~= "idle" then
+				local c = counts[sid] or {}
+				c[st.kind] = (c[st.kind] or 0) + 1
+				if st.unseen then c.unread = (c.unread or 0) + 1 end
+				counts[sid] = c
+			end
 		end
 	end
 	pcall(tern.chrome.refresh)
@@ -615,6 +590,31 @@ local function project_history(proj: Project, live: { [string]: boolean })
 	return { rows = rows, remaining = #available - #rows, paged = limit > MAX_HISTORY_TREE }
 end
 
+local mounted = false
+local clocks: { [EvaluatedStatus]: number } = {}
+local ticking_model: any = nil
+
+-- Tick only visible elapsed labels. Do not read the registry, rescan history
+-- or poll every session just to change a second on a running turn.
+local function tick()
+	running_tick_timer = nil
+	if not mounted or not ticking_model then
+		ticking_model = nil
+		table.clear(clocks)
+		return
+	end
+	local now, changed = tern.now(), false
+	for status, since in clocks do
+		local text = fmt_elapsed(now - since)
+		if text ~= status.text then
+			status.text = text
+			changed = true
+		end
+	end
+	if changed then tern.ui.update("projects", ticking_model) end
+	running_tick_timer = tern.timer(1000, tick)
+end
+
 local function project_panes(session: ManagedSession, tabs: { TabInfo }, panes: { [number]: { PaneInfo } })
 	local rows = {}
 	table.sort(tabs, function(a, b) return (a.position or 0) < (b.position or 0) end)
@@ -622,7 +622,11 @@ local function project_panes(session: ManagedSession, tabs: { TabInfo }, panes: 
 		local location = "Tab " .. tostring(tab.position)
 		if tab.name and tab.name ~= "" then location ..= ": " .. tab.name end
 		for _, pane in panes[tab.id] or {} do
-			local status = statuses[pane.pane] or eval_pane_status(pane, nil, cached_focused_pane)
+			local status = statuses[pane.pane] or eval_pane_status(pane, nil)
+			if status.kind == "working" then
+				local since = if status.is_agent then working_since[pane.pane] else pane.running and tern.now() - pane.running.ms
+				if since then clocks[status] = since end
+			end
 			local kind = if status.is_agent then "Agent" else pane.block or pane.kind or "Block"
 			if not pane.block then kind = kind:gsub("^%l", string.upper) end
 			local label = pane.title
@@ -653,6 +657,7 @@ local function launch_target(project: Project): string
 end
 
 local function build_model(_cx: WindowCx)
+	table.clear(clocks)
 	local tabs, panes = {}, {}
 	for _, tab in cached_tabs do
 		tabs[tab.session] = tabs[tab.session] or {}
@@ -681,13 +686,15 @@ local function build_model(_cx: WindowCx)
 			close_target = if session and can_close(cached_sessions, session) then target else nil,
 		})
 	end
-	return { projects = projects }
+	local model = { projects = projects }
+	ticking_model = if next(clocks) then model else nil
+	if ticking_model and not running_tick_timer then running_tick_timer = tern.timer(1000, tick) end
+	return model
 end
 
 -- The daemon can assign a second window its own key after window_start.
 -- Restore once per key, without treating background updates as user toggles.
 local restored_window: string? = nil
-local mounted = false
 local dispatch: (any, WindowCx) -> boolean?
 
 local function unmount_sidebar()
@@ -796,10 +803,7 @@ local function refresh_omp(cx: WindowCx?)
 end
 
 local function schedule_sync(cx: WindowCx)
-	if refresh_timer then
-		refresh_timer:cancel()
-		refresh_timer = nil
-	end
+	if refresh_timer then return end
 	refresh_timer = tern.timer(40, function(next_cx)
 		refresh_timer = nil
 		if next_cx then
@@ -1334,78 +1338,30 @@ end
 tern.on("window_start", start)
 tern.timer(0, start) -- On reload, restore on the first frame even in an idle window.
 
-local function ensure_running_ticker(cx: WindowCx)
-	local has_running = false
-	local agent_panes: { [number]: boolean } = {}
-	for _, ag in cached_agents do
-		agent_panes[ag.pane] = true
-		if ag.state == "working" then
-			has_running = true
-			break
-		end
-	end
-	if not has_running then
-		for _, p in cached_panes do
-			if
-				not agent_panes[p.pane]
-				and p.kind ~= "agent"
-				and (p.busy == true or p.running ~= nil)
-			then
-				has_running = true
-				break
-			end
-		end
-	end
-	if has_running and not running_tick_timer then
-		running_tick_timer = tern.timer(2000, function(nx)
-			running_tick_timer = nil
-			if nx then
-				sync_sidebar(nx)
-				ensure_running_ticker(nx)
-			end
-		end)
-	elseif not has_running and running_tick_timer then
-		running_tick_timer:cancel()
-		running_tick_timer = nil
-	end
-end
-
 tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
+	working_since[ev.pane] = nil
 	refresh_omp(cx)
 	if ev.result == "closed" then
 		pane_outcomes[ev.pane] = nil
-	elseif ev.result == "failed" then
-		pane_outcomes[ev.pane] = {
-			state = "failed",
-			unseen = (ev.pane ~= cx.session:focused()),
-			at = tern.now(),
-		}
-	elseif ev.result == "done" then
-		pane_outcomes[ev.pane] = {
-			state = "done",
-			unseen = (ev.pane ~= cx.session:focused()),
-			at = tern.now(),
-		}
-	elseif ev.result == "exited" then
+	elseif ev.result == "failed" or ev.result == "done" then
+		pane_outcomes[ev.pane] = { state = ev.result, unseen = ev.pane ~= cx.session:focused() }
+	elseif ev.result == "exited" and not pane_outcomes[ev.pane] then
 		local p = cx.session:pane(ev.pane)
 		local failed = p ~= nil and ((p.exited ~= nil and p.exited ~= 0) or (p.error ~= nil and p.error ~= ""))
 		pane_outcomes[ev.pane] = {
 			state = if failed then "failed" else "done",
 			unseen = (ev.pane ~= cx.session:focused()),
-			at = tern.now(),
 		}
 	end
 	schedule_sync(cx)
 end)
 
 tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
-	if ev.new == "working" then
+	if ev.new == "working" or ev.new == "waiting_input" then
 		pane_outcomes[ev.pane] = nil
 	end
+	working_since[ev.pane] = if ev.new == "working" then tern.now() else nil
 	schedule_sync(cx)
-	tern.timer(60, function(nx)
-		if nx then ensure_running_ticker(nx) end
-	end)
 end)
 
 tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
@@ -1420,6 +1376,7 @@ tern.on("pane_closed", function(ev: any, cx: WindowCx)
 	refresh_omp(cx)
 	if type(ev) == "table" and type(ev.pane) == "number" then
 		pane_outcomes[ev.pane] = nil
+		working_since[ev.pane] = nil
 	end
 	schedule_sync(cx)
 end)
@@ -1434,7 +1391,7 @@ tern.on("session_ended", function(ev, cx)
 	schedule_sync(cx)
 end)
 
-for _, ev_name in { "tab_created", "tab_closed", "pane_created", "title", "cwd" } do
+for _, ev_name in { "tab_created", "tab_closed", "pane_created", "title", "cwd", "command_started", "command_finished" } do
 	tern.on(ev_name, function(_ev, cx)
 		schedule_sync(cx)
 	end)
