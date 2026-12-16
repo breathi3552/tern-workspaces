@@ -1,10 +1,26 @@
 buttons['pin-folder']({root='C:/a/app'},cx)
+local a=reg.projects[1]
+buttons['pin-folder']({root='C:/b/APP'},cx)
+assert(problem and #reg.projects==1,'duplicate project name accepted')
+local function rename(p,name)
+ problem=nil
+ cx.prompt=function() return {next=function(_,cb) cb(name,nil,cx) end} end
+ click('rename='..p.id)
+end
+rename(a,'  client  ')
 buttons['pin-folder']({root='C:/b/app'},cx)
-local a,b=reg.projects[1],reg.projects[2]
+local b=reg.projects[2]
+buttons['pin-folder']({root='c:\\A\\app\\'},cx)
+assert(#reg.projects==2 and a.name=='client','adding the same path reset its name')
+rename(b,' CLIENT ')
+assert(problem and b.name=='app','rename overwrote an existing project name')
+rename(b,'   ')
+assert(problem and b.name=='app','blank project name accepted')
+problem=nil
 click('open='..a.id) tick()
 local first=current
 click('open='..b.id) tick()
-assert(first~=current,'same-name projects share a session')
+assert(first~=current,'different projects share a session')
 current.name='renamed'
 events.focus({pane=focused},cx) tick()
 assert(overrides.new_tab(cx) and lastLaunch.cwd=='C:/b/app','native rename lost project root')

@@ -4,7 +4,8 @@ Persistent project workspace sidebar for [Tern](https://tern.build) (`0.9.35+`),
 
 ## Features
 
-- **Persistent Workspaces**: Keep projects in the sidebar even after closing all tabs or ending a Tern session; clicking a dormant project or its history automatically recreates the session.
+- **Persistent Workspaces**: Projects reconnect to restored Tern sessions after restart. Opening a dormant project recreates its session only when the name is free. A conflicting session stays untouched; rename the project or the session to resolve the conflict.
+- **Unique Project Names**: Adding or renaming a project ignores surrounding whitespace and letter case when checking for duplicates. To add another folder with the same name, rename the existing project first. Older duplicate names are disambiguated without removing folders or closing sessions.
 - **Unified Tree View**: Expandable projects showing live tabs (status badges, elapsed time, and block types) alongside local `omp` session history.
 - **Quick Row Actions**: Click a project to switch/open its session; use right-side `+` menu to launch Agent, Terminal, or any Tern native block (Browser, Note, Database, Notebook, Board, Canvas, Task Manager, Screen, Git) directly in that project.
 - **Root-Locked Commands**: Overrides `new_tab`, `new_shell_block`, `new_agent_block`, `split_right`, and `split_down` so new panes always start in the project root.
@@ -16,6 +17,10 @@ Persistent project workspace sidebar for [Tern](https://tern.build) (`0.9.35+`),
 ```sh
 tern plugin install github.com/breathi3552/tern-workspaces
 ```
+
+On desktop, **Projects** opens on the left by default. Closing the pane keeps it hidden across tabs and restarts. Use `Ctrl+Alt+B` (`Cmd+Alt+B` on macOS) or the folder button in Files to toggle it.
+
+Tern lists **Projects** in the widget gallery but does not add it to the bottom bar automatically. Open **Settings → Appearance → Edit widgets…** or search for **Edit widgets…** in the command palette, then add **Projects**. Click the widget to show or hide the sidebar; hover for project actions.
 
 For local development:
 

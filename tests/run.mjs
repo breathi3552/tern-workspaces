@@ -3,7 +3,11 @@ import {LuauState} from 'luau-web';
 import {readFileSync as read} from 'node:fs';
 const state = await LuauState.createAsync();
 try {
-  const source = ['tests/host.luau','window.luau','tests/workspaces.luau'].map(path=>read(path,'utf8'));
-  await state.loadstring(`${source[0]}\ndo\n${source[1]}\nend\n${source[2]}`, 'workspaces', true)();
+  const host = read('tests/host.luau','utf8');
+  const plugin = read('window.luau','utf8');
+  for (const scenario of ['restart','workspaces','sidebar']) {
+    const test = read(`tests/${scenario}.luau`,'utf8');
+    await state.loadstring(`${host}\ndo\n${plugin}\nend\n${test}`, scenario, true)();
+  }
   console.log('workspace scenarios passed');
 } finally { state.destroy(); }
