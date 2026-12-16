@@ -464,18 +464,24 @@ local function project_history(proj: Project, live: { [string]: boolean })
 	return { rows = rows, remaining = #available - #rows, paged = limit > MAX_HISTORY_TREE }
 end
 
-local function project_panes(tabs: { TabInfo }, panes: { [number]: { PaneInfo } })
+local function project_panes(session: ManagedSession, tabs: { TabInfo }, panes: { [number]: { PaneInfo } })
 	local rows = {}
 	table.sort(tabs, function(a, b) return (a.position or 0) < (b.position or 0) end)
 	for _, tab in tabs do
+		local location = "Tab " .. tostring(tab.position)
+		if tab.name and tab.name ~= "" then location ..= ": " .. tab.name end
 		for _, pane in panes[tab.id] or {} do
 			local status = statuses[pane.pane] or eval_pane_status(pane, nil, cached_focused_pane)
+			local kind = if status.is_agent then "Agent" else pane.block or pane.kind or "Block"
+			if not pane.block then kind = kind:gsub("^%l", string.upper) end
 			local label = pane.title
-			if not label or label == "" then label = pane.program or tab.name or pane.kind or "Terminal" end
-			if tab.name and tab.name ~= "" and tab.name ~= label then label = tab.name .. " · " .. label end
-			if not status.is_agent and pane.kind ~= "terminal" then label ..= " · " .. (pane.block or pane.kind or "Block") end
+			if not label or label == "" then label = pane.program or kind end
 			table.insert(rows, {
-				id = pane.pane, label = label, focused = pane.pane == cached_focused_pane,
+				id = table.concat({ session.host, session.id, tab.id, pane.pane }, ":"),
+				label = label, focused = pane.pane == cached_focused_pane,
+				location = if kind == label then location else kind .. " · " .. location,
+				icon = if status.is_agent or pane.kind == "terminal" then status.icon
+					elseif pane.kind == "canvas" then "canvas" else "box",
 				status = status,
 			})
 		end
@@ -508,7 +514,7 @@ local function build_model(cx: WindowCx)
 			current = session ~= nil and current ~= nil and current.id == session.id,
 			live = session ~= nil, expanded = expanded,
 			counts = session and counts[session.id],
-			panes = if expanded and session then project_panes(tabs[session.id] or {}, panes) else {},
+			panes = if expanded and session then project_panes(session, tabs[session.id] or {}, panes) else {},
 			history = if expanded then project_history(proj, live) else nil,
 			can_close = session ~= nil and #cached_sessions > 1,
 		})
@@ -840,6 +846,24 @@ local function open_omp_history_picker(cx: WindowCx, proj: Project)
 	end)
 end
 
+-- A menu may outlive its row. Never open or recreate a session to resolve a stale block.
+local function resolve_block(cx: WindowCx, reg: Registry, target: string): (number?, ManagedSession?)
+	local pid, host, sid, tid, id = target:match("^([^:]+):(%d+):(%d+):(%d+):(%d+)$")
+	local project = pid and find_project_by_id(reg, pid)
+	if not project or project.host ~= tonumber(host) or project.session_id ~= tonumber(sid) then return nil, nil end
+	local pane, tab_id = tonumber(id), tonumber(tid)
+	if not pane or cx.session:tab_of(pane) ~= tab_id then return nil, nil end
+	for _, tab in cx.session:tabs() do
+		if tab.id == tab_id and tab.session == project.session_id then
+			for _, session in cx.sessions:list() do
+				if session.id == tab.session and session.host == project.host then return pane, session end
+			end
+			break
+		end
+	end
+	return nil, nil
+end
+
 local BLOCK_ACTIONS: { [string]: string } = {
 	Browser = "new_browser_block", Note = "new_note", Database = "new_database",
 	Notebook = "new_notebook", Board = "new_board_block", Canvas = "new_canvas_block",
@@ -931,26 +955,22 @@ dispatch = function(ev, cx)
 		end
 		sync_sidebar(cx)
 		return true
-	elseif verb == "close-pane" then
-		local pane_id = tonumber(rest)
-		if pane_id then
-			pcall(function() cx.layout:close(pane_id) end)
-			sync_sidebar(cx)
-		end
-		return true
-	elseif verb == "switch-tab" then
-		local pid, pane_str = rest:match("^([^:]+):?(.*)$")
-		local p = if pid then find_project_by_id(reg, pid) else nil
-		local target_pane = tonumber(pane_str)
-		if p and target_pane then
-			in_project(cx, p, function(s)
-				local pane = cx.session:pane(target_pane)
-				for _, tab in cx.session:tabs() do
-					if pane and tab.id == pane.tab and tab.session == s.id then cx.layout:focus(target_pane); return end
+	elseif verb == "focus-block" or verb == "close-block" then
+		local pane, session = resolve_block(cx, reg, rest)
+		if pane and session then
+			local ok, err = pcall(function()
+				if verb == "close-block" then
+					cx.layout:close(pane)
+				else
+					if not session.current then cx.sessions:switch(session.id) end
+					cx.layout:focus(pane)
 				end
-				error("Pane no longer available")
 			end)
+			if not ok then cx:toast("error", "Block action failed", tostring(err)) end
+		else
+			cx:toast("warning", "Block no longer available", "Choose a block from the updated project tree.")
 		end
+		sync_sidebar(cx)
 		return true
 	elseif verb == "resume-omp" then
 		local pid, sid = rest:match("^([^:]+):(.+)$")
