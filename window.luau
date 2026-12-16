@@ -443,6 +443,11 @@ local function fmt_elapsed(ms: number): string
 	return tostring(math.floor(min / 60)) .. "h"
 end
 
+local function mark_result_seen(pane: number?)
+	local outcome = pane and pane_outcomes[pane]
+	if outcome then outcome.unseen = false end
+end
+
 local function eval_pane_status(p: PaneInfo, ag: AgentBlock?): EvaluatedStatus
 	local is_agent = (ag ~= nil) or (p.kind == "agent")
 	-- An explicit turn result wins over a still-running command or a stale
@@ -530,6 +535,9 @@ local function update_snapshot(cx: WindowCx)
 	cached_registry = reg
 	local previous_focus = cached_focused_pane
 	cached_focused_pane = content_target(cx)
+	-- A layout change can be visible here before Tern sends its focus event.
+	-- Acknowledge it before deriving either the row or the project counts.
+	mark_result_seen(cached_focused_pane)
 	if previous_focus ~= cached_focused_pane then tern.chrome.refresh() end
 	local by_tab, by_pane = {}, {}
 	for _, tab in cached_tabs do by_tab[tab.id] = tab.session end
@@ -1434,10 +1442,8 @@ tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
 end)
 
 tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
-	local out = pane_outcomes[ev.pane]
-	if out and out.unseen then
-		out.unseen = false
-	end
+	-- Also capture brief visits between coalesced snapshots.
+	mark_result_seen(ev.pane)
 	schedule_sync(cx)
 end)
 
