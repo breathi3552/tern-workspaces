@@ -1,18 +1,8 @@
 --!strict
--- Project Spaces (Unified Single-View Tree + Native Widget/Files Integration):
--- One clean tree view showing all persistent projects, live session tabs, and omp history
--- with right-click native menus, zero-clutter UI, status-bar widget, Files button,
--- and strict root-locked shortcuts.
-
-local ui = tern.ui
-
 local REGISTRY_KEY = "registry:v1"
 local SIDEBAR_KEY = "sidebar:v1"
-local OWNER = "tern-workspaces"
-local WIDGET_ID = "project"
 local MAX_HISTORY_TREE = 8
 local MAX_HISTORY_PICK = 24
-local MAX_CARD_ROWS = 32
 
 type Project = {
 	id: string,
@@ -30,11 +20,6 @@ type Registry = {
 	pinned_ids: { string }?,
 }
 
-type SidebarState = {
-	visible: boolean,
-	ratio: number,
-}
-
 local omp_by_cwd: { [string]: { any } } = {}
 local omp_by_id: { [string]: any } = {}
 local history_limits: { [string]: number } = {}
@@ -43,8 +28,6 @@ local omp_scan_tern_ms: number = 0
 local scanning_omp = false
 local picking_folder = false
 local refresh_timer: TimerHandle? = nil
-local tab_canvas_cache: { [number]: number } = {}
-local tab_open_lock: { [number]: number } = {}
 
 type PaneOutcome = {
 	state: "done" | "failed",
@@ -68,7 +51,6 @@ local running_tick_timer: TimerHandle? = nil
 -- In-memory snapshot for pure chrome formatters (< 0.1ms)
 local cached_registry: Registry = { projects = {} }
 local cached_sessions: { ManagedSession } = {}
-local cached_current_session_name: string? = nil
 local cached_agents: { AgentBlock } = {}
 local cached_panes: { PaneInfo } = {}
 local cached_tabs: { TabInfo } = {}
@@ -111,16 +93,9 @@ local function save_registry(reg: Registry)
 	pcall(tern.chrome.refresh)
 end
 
-local function load_sidebar(): SidebarState
-	local val = storage(tern.kv.get, SIDEBAR_KEY) or {}
-	return {
-		visible = val.visible ~= false,
-		ratio = if type(val.ratio) == "number" and val.ratio > 0.08 and val.ratio < 0.5 then val.ratio else 0.20,
-	}
-end
-
-local function save_sidebar(st: SidebarState)
-	storage(tern.kv.set, SIDEBAR_KEY, st)
+local function sidebar_visible(): boolean
+	local val = storage(tern.kv.get, SIDEBAR_KEY)
+	return val == nil or val.visible ~= false
 end
 
 local function find_project_by_key(reg: Registry, key: string): Project?
@@ -254,56 +229,9 @@ local function omp_command(cwd: string, sid: string?): string
 	return table.concat(parts, " ")
 end
 
-local function is_sidebar_pane(cx: WindowCx, pane_id: number): boolean
-	for _, c in cx.canvas:list() do
-		if c.pane == pane_id and c.owner == OWNER then
-			return true
-		end
-	end
-	for _, cached_id in tab_canvas_cache do
-		if cached_id == pane_id then
-			return true
-		end
-	end
-	return false
-end
-
 local function content_target(cx: WindowCx): number?
-	local focused = cx.session:focused()
-	if focused and not is_sidebar_pane(cx, focused) then
-		return focused
-	end
-	local tab = if focused then cx.session:tab_of(focused) else nil
-	for _, p in cx.session:panes() do
-		if not is_sidebar_pane(cx, p.pane) and (tab == nil or p.tab == tab) then
-			return p.pane
-		end
-	end
-	return nil
+	return cx.session:focused()
 end
-
-local function sidebar_pane_in_current_tab(cx: WindowCx): number?
-	local cur = cx.sessions:current()
-	if not cur then return nil end
-	local focused = cx.session:focused()
-	local cur_tab = if focused then cx.session:tab_of(focused) else nil
-	if not cur_tab then
-		for _, tb in cx.session:tabs() do
-			if tb.session == cur.id then
-				cur_tab = tb.id
-				break
-			end
-		end
-	end
-	if not cur_tab then return nil end
-	for _, p in cx.session:panes() do
-		if p.tab == cur_tab and is_sidebar_pane(cx, p.pane) then
-			return p.pane
-		end
-	end
-	return nil
-end
-
 
 local function focused_cwd(cx: WindowCx): string
 	local target = content_target(cx)
@@ -462,12 +390,6 @@ local function update_snapshot(cx: WindowCx)
 		cached_sessions = list
 		reconcile(cached_registry, list)
 	end
-	local ok_c, cur = pcall(function() return cx.sessions:current() end)
-	if ok_c and cur then
-		cached_current_session_name = cur.name
-	else
-		cached_current_session_name = nil
-	end
 	local ok_a, ags = pcall(function() return cx.agents:list() end)
 	if ok_a and type(ags) == "table" then
 		cached_agents = ags
@@ -502,7 +424,6 @@ local function update_snapshot(cx: WindowCx)
 	pcall(tern.chrome.refresh)
 end
 
-local tap_actions: { [string]: string } = {}
 local function live_sessions(agents: { AgentBlock }, panes: { PaneInfo }): { [string]: boolean }
 	local live = {}
 	local function record(command: string?)
@@ -528,441 +449,107 @@ local function available_history(reg: Registry, proj: Project, live: { [string]:
 	return result
 end
 
-local function build_view(cx: WindowCx): Node
-	table.clear(tap_actions)
-	local reg, sessions = cached_registry, cached_sessions
-	local cur_sess = cx.sessions:current()
-	local live_by_id = {}
-	for _, s in sessions do live_by_id[s.id] = s end
-
-	local focused_content = cached_focused_pane
-
-	local open_omp_sids = live_sessions(cached_agents, cached_panes)
-
-	local panes_by_tab: { [number]: { PaneInfo } } = {}
-	for _, p in cached_panes do
-		if not is_sidebar_pane(cx, p.pane) then
-			if p.tab then
-				local bucket = panes_by_tab[p.tab]
-				if not bucket then
-					bucket = {}
-					panes_by_tab[p.tab] = bucket
-				end
-				table.insert(bucket, p)
-			end
-		end
-	end
-
-	local tabs_by_sess: { [number]: { TabInfo } } = {}
-	for _, tb in cached_tabs do
-		local bucket = tabs_by_sess[tb.session]
-		if not bucket then
-			bucket = {}
-			tabs_by_sess[tb.session] = bucket
-		end
-		table.insert(bucket, tb)
-	end
-
-	local root_items: { Node } = {}
-	-- Compact header toolbar
-	local head = ui.node("row", { key = "head", role = "ps.head" }, {
-		ui.node("row", { key = "head-actions", role = "ps.head-actions" }, {
-			ui.button("", { key = "add-project", icon = "plus", variant = "quiet", size = "sm", title = "Add project", actions = { click = "add-project" } }),
-			ui.button("↻", { key = "refresh-all", variant = "quiet", size = "sm", title = "Refresh", actions = { click = "refresh-all" } }),
-		}),
-	})
-
-	if #reg.projects == 0 then
-		return ui.node("col", { role = "ps.root" }, {
-			head,
-			ui.text({ ui.span("Click + to add a project folder", "muted") }),
+local function project_history(proj: Project, live: { [string]: boolean })
+	local available = available_history(cached_registry, proj, live)
+	local limit = history_limits[proj.id] or MAX_HISTORY_TREE
+	local rows = {}
+	for i = 1, math.min(#available, limit) do
+		local session = available[i]
+		local id = tostring(session.id)
+		table.insert(rows, {
+			id = id, title = tostring(session.title or id),
+			when = ago(session.updatedAt), pinned = is_sess_pinned(cached_registry, id),
 		})
 	end
+	return { rows = rows, remaining = #available - #rows, paged = limit > MAX_HISTORY_TREE }
+end
 
-	for _, proj in reg.projects do
-		local live_sess = proj.session_id and live_by_id[proj.session_id]
-		local is_current = live_sess ~= nil and cur_sess ~= nil and live_sess.id == cur_sess.id
-		local is_expanded = proj.expanded ~= false
-		local sess_tabs = if live_sess then (tabs_by_sess[live_sess.id] or {}) else {}
-
-		-- Aggregate every live pane (agent / terminal / tool) across this project's tabs
-		table.sort(sess_tabs, function(a: TabInfo, b: TabInfo)
-			return (a.position or 0) < (b.position or 0)
-		end)
-
-		local pane_entries: { { tb: TabInfo, p: PaneInfo, label: string, st: EvaluatedStatus } } = {}
-		local c = live_sess and counts[live_sess.id]
-		local wait_cnt, work_cnt = if c then c.wait else 0, if c then c.work else 0
-		local fail_cnt, done_unseen_cnt = if c then c.fail else 0, if c then c.done_new else 0
-		for _, tb in sess_tabs do
-			local tpanes = panes_by_tab[tb.id] or {}
-			table.sort(tpanes, function(a: PaneInfo, b: PaneInfo)
-				return a.pane < b.pane
-			end)
-			for _, p in tpanes do
-				local st = statuses[p.pane] or eval_pane_status(p, nil, focused_content)
-				local label = p.title
-				if not label or label == "" then label = p.program or tb.name or p.kind or "Terminal" end
-				if tb.name and tb.name ~= "" and tb.name ~= label then label = tb.name .. " · " .. label end
-				if not st.is_agent and p.kind ~= "terminal" then label ..= " · " .. (p.block or p.kind or "Block") end
-				table.insert(pane_entries, { tb = tb, p = p, label = label, st = st })
-			end
+local function project_panes(tabs: { TabInfo }, panes: { [number]: { PaneInfo } })
+	local rows = {}
+	table.sort(tabs, function(a, b) return (a.position or 0) < (b.position or 0) end)
+	for _, tab in tabs do
+		for _, pane in panes[tab.id] or {} do
+			local status = statuses[pane.pane] or eval_pane_status(pane, nil, cached_focused_pane)
+			local label = pane.title
+			if not label or label == "" then label = pane.program or tab.name or pane.kind or "Terminal" end
+			if tab.name and tab.name ~= "" and tab.name ~= label then label = tab.name .. " · " .. label end
+			if not status.is_agent and pane.kind ~= "terminal" then label ..= " · " .. (pane.block or pane.kind or "Block") end
+			table.insert(rows, {
+				id = pane.pane, label = label, focused = pane.pane == cached_focused_pane,
+				status = status,
+			})
 		end
+	end
+	return rows
+end
 
-		local p_val = ""
-		local p_tone = "muted"
-		local p_icon = if is_expanded then "folder-open" else "folder"
-		local p_role = if is_current then "ps.proj-cur" elseif live_sess then "ps.proj" else "ps.proj-dormant"
-
-		if fail_cnt > 0 then
-			p_val = tostring(fail_cnt)
-			p_tone = "error"
-			p_icon = "x"
-			p_role = "ps.proj-alert-bad"
-		elseif wait_cnt > 0 then
-			p_val = tostring(wait_cnt)
-			p_tone = "warning"
-			p_icon = "warn"
-			p_role = "ps.proj-alert-warn"
-		elseif work_cnt > 0 then
-			p_val = tostring(work_cnt)
-			p_tone = "accent"
-			p_icon = "activity"
-			p_role = "ps.proj-work"
-		elseif done_unseen_cnt > 0 then
-			p_val = tostring(done_unseen_cnt)
-			p_tone = "success"
-			p_icon = "check"
-			p_role = "ps.proj-alert-ok"
-		elseif is_current then
-			p_val = ""
-			p_tone = "accent"
-		elseif live_sess then
-			p_val = ""
-			p_tone = "info"
-		else
-			p_val = ""
-			p_tone = "muted"
+local function build_model(cx: WindowCx)
+	local current = cx.sessions:current()
+	local sessions = {}
+	for _, session in cached_sessions do sessions[session.id] = session end
+	local tabs, panes = {}, {}
+	for _, tab in cached_tabs do
+		tabs[tab.session] = tabs[tab.session] or {}
+		table.insert(tabs[tab.session], tab)
+	end
+	for _, pane in cached_panes do
+		if pane.tab then
+			panes[pane.tab] = panes[pane.tab] or {}
+			table.insert(panes[pane.tab], pane)
 		end
-
-		local new_items: { any } = {
-			{ id = "new-agent=" .. proj.id, label = "Agent", icon = "app-omp" },
-			{ id = "new-term=" .. proj.id, label = "Terminal", icon = "terminal" },
-			"-",
-			{ id = "new-blk=" .. proj.id .. ":new_browser_block", label = "Browser", icon = "globe" },
-			{ id = "new-blk=" .. proj.id .. ":new_note", label = "Note", icon = "pen" },
-			{ id = "new-blk=" .. proj.id .. ":new_database", label = "Database", icon = "database" },
-			{ id = "new-blk=" .. proj.id .. ":new_notebook", label = "Notebook", icon = "app-python" },
-			{ id = "new-blk=" .. proj.id .. ":new_board_block", label = "Board", icon = "kanban" },
-			{ id = "new-blk=" .. proj.id .. ":new_canvas_block", label = "Canvas", icon = "diagram" },
-			{ id = "new-blk=" .. proj.id .. ":new_task_manager_block", label = "Task Manager", icon = "activity" },
-			{ id = "new-blk=" .. proj.id .. ":new_screen_block", label = "Screen", icon = "monitor" },
-			{ id = "new-blk=" .. proj.id .. ":new_git_block", label = "Git", icon = "branch" },
-		}
-
-		local proj_menu: { any } = {
-			{ header = proj.name },
-			{ id = "open=" .. proj.id, label = if live_sess then "Switch" else "Open", icon = "arrow-right" },
-			{
-				id = "new-sub=" .. proj.id,
-				label = "New",
-				icon = "plus",
-				items = new_items,
-			},
-			"-",
-			{ id = "rename=" .. proj.id, label = "Rename", icon = "pen" },
-		}
-		if live_sess and #sessions > 1 then
-			table.insert(proj_menu, { id = "close-sess=" .. proj.id, label = "Close session", icon = "slash-circle" })
-		end
-		table.insert(proj_menu, { id = "del-proj=" .. proj.id, label = "Remove", icon = "trash", danger = true })
-
-		local p_key = "p-" .. proj.id
-		tap_actions[p_key] = "open=" .. proj.id
-		tap_actions["ptog-" .. proj.id] = "toggle=" .. proj.id
-		tap_actions["hmore-" .. proj.id] = "hist-more=" .. proj.id
-		tap_actions["hless-" .. proj.id] = "hist-less=" .. proj.id
-		local proj_item = ui.node("item", {
-			key = p_key,
-			role = p_role,
-			label = proj.name,
-			value = p_val,
-			icon = p_icon,
-			tone = p_tone,
-			actions = {
-				click = "open=" .. proj.id,
-				menu = proj_menu,
-			},
+	end
+	local live = live_sessions(cached_agents, cached_panes)
+	local projects = {}
+	for _, proj in cached_registry.projects do
+		local session = proj.session_id and sessions[proj.session_id]
+		local expanded = proj.expanded ~= false
+		table.insert(projects, {
+			id = proj.id, name = proj.name, cwd = proj.cwd,
+			current = session ~= nil and current ~= nil and current.id == session.id,
+			live = session ~= nil, expanded = expanded,
+			counts = session and counts[session.id],
+			panes = if expanded and session then project_panes(tabs[session.id] or {}, panes) else {},
+			history = if expanded then project_history(proj, live) else nil,
+			can_close = session ~= nil and #cached_sessions > 1,
 		})
-		local proj_list = ui.node("list", {
-			key = "pl-" .. proj.id,
-			role = "ps.proj-list",
-			selected = if is_current then ("main.pl-" .. proj.id .. "." .. p_key) else nil,
-		}, { proj_item })
-
-		local proj_acts = ui.node("row", { key = "pacts-" .. proj.id, role = "ps.proj-acts" }, {
-			ui.node("menu", {
-				key = "pnew-" .. proj.id,
-				icon = "plus",
-				trigger = "quiet",
-				size = "sm",
-				variant = "dense",
-				align = "end",
-				title = "New",
-				items = new_items,
-			}),
-			ui.button("", {
-				key = "ptog-" .. proj.id,
-				icon = if is_expanded then "chev" else "chev-r",
-				variant = "quiet",
-				size = "sm",
-				title = if is_expanded then "Collapse" else "Expand",
-				actions = { click = "toggle=" .. proj.id },
-			}),
-		})
-
-		table.insert(root_items, ui.node("row", {
-			key = "prow-" .. proj.id,
-			role = "ps.proj-row",
-		}, { proj_list, proj_acts }))
-
-		if is_expanded then
-			local sub_items: { Node } = {}
-			local has_live = #pane_entries > 0
-
-			-- 1. Live opened panes (each split/tab conversation individually)
-			for _, entry in pane_entries do
-				local p = entry.p
-				local st = entry.st
-				local is_cur_pane = is_current and focused_content ~= nil and p.pane == focused_content
-
-				local sub_role = "ps.sub-live"
-				if st.kind == "waiting" then
-					sub_role = "ps.sub-warn"
-				elseif st.kind == "working" then
-					sub_role = "ps.sub-work"
-				elseif st.kind == "failed" then
-					sub_role = if st.unseen then "ps.sub-unseen-bad" else "ps.sub-done-bad"
-				elseif st.kind == "done" then
-					sub_role = if st.unseen then "ps.sub-unseen-ok" else "ps.sub-done-ok"
-				elseif is_cur_pane then
-					sub_role = "ps.sub-live-cur"
-				end
-
-				local click_cmd = if is_current
-					then ("focus-pane=" .. tostring(p.pane))
-					else ("switch-tab=" .. proj.id .. ":" .. tostring(p.pane))
-				tap_actions["pane-" .. tostring(p.pane)] = click_cmd
-
-				table.insert(sub_items, ui.node("item", {
-					key = "pane-" .. tostring(p.pane),
-					role = sub_role,
-					label = entry.label,
-					value = st.text,
-					icon = st.icon,
-					tone = st.tone,
-					actions = {
-						click = click_cmd,
-						menu = {
-							{ header = entry.label },
-							{ id = click_cmd, label = "Focus", icon = "arrow-right" },
-							{ id = "close-pane=" .. tostring(p.pane), label = "Close", icon = "x", danger = true },
-						},
-					},
-				}))
-			end
-
-			-- 2. Closed / dormant omp history (skip sessions already opened live; pinned first)
-			local sorted_hist = available_history(reg, proj, open_omp_sids)
-
-			local cur_limit = history_limits[proj.id] or MAX_HISTORY_TREE
-			local limit = math.min(cur_limit, #sorted_hist)
-			local shown_hist = 0
-			for i = 1, limit do
-				local sess = sorted_hist[i]
-				local sid = tostring(sess.id or "")
-				local title = tostring(sess.title or sid)
-				local pinned = is_sess_pinned(reg, sid)
-				tap_actions["h-" .. proj.id .. "-" .. sid] = "resume-omp=" .. proj.id .. ":" .. sid
-				local when = ago(sess.updatedAt)
-				shown_hist += 1
-
-				local role_name = if pinned
-					then (if has_live and shown_hist == 1 then "ps.sub-hist-pinned-first" else "ps.sub-hist-pinned")
-					else (if has_live and shown_hist == 1 then "ps.sub-hist-first" else "ps.sub-hist")
-
-				table.insert(sub_items, ui.node("item", {
-					key = "h-" .. proj.id .. "-" .. sid,
-					role = role_name,
-					label = title,
-					value = when,
-					icon = if pinned then "pin" else "history",
-					tone = if pinned then "info" else "muted",
-					actions = {
-						click = "resume-omp=" .. proj.id .. ":" .. sid,
-						menu = {
-							{ header = title },
-							{ id = "resume-omp=" .. proj.id .. ":" .. sid, label = "Resume", icon = "arrow-right" },
-							{ id = "pin-sess=" .. sid, label = if pinned then "Unpin" else "Pin", icon = "pin" },
-							{ id = "rename-sess=" .. sid, label = "Rename", icon = "pen" },
-							"-",
-							{ id = "del-sess=" .. sid, label = "Delete", icon = "trash", danger = true },
-						},
-					},
-				}))
-			end
-
-			if #sub_items > 0 then
-				table.insert(root_items, ui.node("list", {
-					key = "sub-" .. proj.id,
-					role = "ps.sublist",
-				}, sub_items))
-			end
-
-			if #sorted_hist > MAX_HISTORY_TREE then
-				local remain = #sorted_hist - limit
-				local ctrl_children: { Node } = {}
-				if remain > 0 then
-					table.insert(ctrl_children, ui.button("More (" .. tostring(remain) .. ")", {
-						key = "hmore-" .. proj.id,
-						variant = "quiet",
-						size = "sm",
-						actions = { click = "hist-more=" .. proj.id },
-					}))
-				else
-					table.insert(ctrl_children, ui.text({ ui.span("All (" .. tostring(#sorted_hist) .. ")", "muted") }))
-				end
-				if cur_limit > MAX_HISTORY_TREE then
-					table.insert(ctrl_children, ui.button("Collapse", {
-						key = "hless-" .. proj.id,
-						variant = "quiet",
-						size = "sm",
-						actions = { click = "hist-less=" .. proj.id },
-					}))
-				end
-				table.insert(root_items, ui.node("row", {
-					key = "hctrl-" .. proj.id,
-					role = "ps.sub-hist-ctrl",
-				}, ctrl_children))
-			end
-
-			if not has_live and shown_hist == 0 then
-				table.insert(root_items, ui.node("list", {
-					key = "subempty-" .. proj.id,
-					role = "ps.sublist",
-				}, {
-					ui.node("item", {
-						key = "empty-" .. proj.id,
-						role = "ps.sub-empty",
-						label = "Click + to start",
-						disabled = true,
-					}),
-				}))
-			end
-		end
 	end
-
-	local list_node = ui.node("col", {
-		key = "projects",
-		role = "ps.list",
-	}, root_items)
-
-	return ui.node("col", { role = "ps.root" }, { head, list_node })
+	return { projects = projects }
 end
 
-local function safe_set_canvas(cx: WindowCx, pane_id: number, view: Node)
-	local ok, err = pcall(function() cx.canvas:set(pane_id, { view = view }) end)
-	if not ok then
-		tern.log.warn("tern-workspaces: canvas:set failed: " .. tostring(err))
-	end
-end
-
-local function refresh_all_canvases(cx: WindowCx)
-	local view: Node? = nil
-	for _, c in cx.canvas:list() do
-		if c.owner == OWNER then
-			if not view then
-				view = build_view(cx)
-			end
-			safe_set_canvas(cx, c.pane, view :: Node)
-		end
-	end
-end
+-- Each window owns its mount. The saved preference is only read on startup,
+-- so toggling here cannot change another open window on its next refresh.
+local mounted = false
+local dispatch: (any, WindowCx) -> boolean?
 
 local function sync_sidebar(cx: WindowCx)
 	update_snapshot(cx)
-	local st = load_sidebar()
-	local canvases = cx.canvas:list()
-	local owned: { [number]: boolean } = {}
-	local legacy_canvases: { number } = {}
-	for _, c in canvases do
-		if c.owner == OWNER then
-			owned[c.pane] = true
-		elseif c.owner == "tern-project-spaces" then
-			table.insert(legacy_canvases, c.pane)
-		end
-	end
-	for _, lp in legacy_canvases do
-		pcall(function() cx.layout:close(lp) end)
-	end
+	if mounted then tern.ui.update("projects", build_model(cx)) end
+end
 
-	if not st.visible then
-		for pane_id, _ in owned do
-			pcall(function() cx.layout:close(pane_id) end)
-		end
-		tab_canvas_cache = {}
-		return
-	end
+local function show_sidebar(cx: WindowCx)
+	if mounted then sync_sidebar(cx); return end
+	update_snapshot(cx)
+	tern.ui.mount("projects", {
+		ui = "projects", slot = "sidebar.panel", model = build_model(cx),
+		event = dispatch,
+		closed = function(reason, err, nx)
+			mounted = false
+			if reason == "failed" then nx:toast("error", "Projects unavailable", err) end
+		end,
+	})
+	mounted = true
+end
 
-	local focused = cx.session:focused()
-	local cur_tab = if focused then cx.session:tab_of(focused) else nil
-	if not cur_tab then
-		local tabs = cx.session:tabs()
-		if #tabs > 0 then cur_tab = tabs[1].id end
-	end
-	if not cur_tab then return end
+local function hide_sidebar()
+	storage(tern.kv.set, SIDEBAR_KEY, { visible = false })
+	mounted = false
+	tern.ui.unmount("projects")
+end
 
-	local tab_canvases: { number } = {}
-	for _, p in cx.session:panes() do
-		if p.tab == cur_tab then
-			if owned[p.pane] then
-				table.insert(tab_canvases, p.pane)
-			end
-		end
-	end
-	if tab_canvas_cache[cur_tab] and not owned[tab_canvas_cache[cur_tab]] then
-		tab_canvas_cache[cur_tab] = nil
-	end
-	local view = build_view(cx)
-	if #tab_canvases > 0 then
-		local primary = tab_canvases[1]
-		tab_canvas_cache[cur_tab] = primary
-		for i = 2, #tab_canvases do
-			pcall(function() cx.layout:close(tab_canvases[i]) end)
-		end
-		safe_set_canvas(cx, primary, view)
-	else
-		local now_ms = tern.now()
-		if (now_ms - (tab_open_lock[cur_tab] or 0)) < 350 then
-			return
-		end
-		local target = content_target(cx)
-		if target then
-			tab_open_lock[cur_tab] = now_ms
-			local pane_id = cx.canvas:open({
-				title = "Projects",
-				view = view,
-				how = "beside",
-				target = target,
-				dir = "left",
-				ratio = st.ratio,
-				focus = false,
-			})
-			if pane_id then
-				tab_canvas_cache[cur_tab] = pane_id
-			end
-		end
-	end
+local function toggle_sidebar(cx: WindowCx)
+	if mounted then hide_sidebar(); return end
+	show_sidebar(cx)
+	storage(tern.kv.set, SIDEBAR_KEY, { visible = true })
 end
 
 local scan_pending = false
@@ -1004,8 +591,7 @@ local function refresh_omp(cx: WindowCx?)
 			end
 		end
 		if next_cx then
-			update_snapshot(next_cx)
-			refresh_all_canvases(next_cx)
+			sync_sidebar(next_cx)
 		else
 			pcall(tern.chrome.refresh)
 		end
@@ -1079,7 +665,7 @@ end
 local function split_in_project(cx: WindowCx, proj: Project, command: string?)
 	in_project(cx, proj, function(s)
 		local launch = { cwd = proj.cwd, command = command }
-		local target = content_target(cx) or sidebar_pane_in_current_tab(cx)
+		local target = content_target(cx)
 		if target then
 			local pane = cx.session:pane(target)
 			local valid = false
@@ -1254,240 +840,17 @@ local function open_omp_history_picker(cx: WindowCx, proj: Project)
 	end)
 end
 
-tern.css("project-tree", [[
-@keyframes ps-spin {
-	from { transform: rotate(0deg); }
-	to { transform: rotate(360deg); }
+local BLOCK_ACTIONS: { [string]: string } = {
+	Browser = "new_browser_block", Note = "new_note", Database = "new_database",
+	Notebook = "new_notebook", Board = "new_board_block", Canvas = "new_canvas_block",
+	["Task Manager"] = "new_task_manager_block", Screen = "new_screen_block", Git = "new_git_block",
 }
-[data-role='ps.root'] {
-	gap: 4px;
-}
-[data-role='ps.head'] {
-	align-items: center;
-	justify-content: flex-end;
-	padding: 2px 6px 4px 8px;
-	border-bottom: 1px solid var(--l1);
-}
-[data-role='ps.head-actions'] {
-	align-items: center;
-	gap: 2px;
-}
-[data-role='ps.list'] {
-	gap: 1px;
-}
-[data-role='ps.proj-row'] {
-	align-items: center;
-	gap: 2px;
-	padding-right: 4px;
-	border-radius: 5px;
-	z-index: 1;
-}
-[data-role='ps.proj-row']:hover,
-[data-role='ps.proj-row']:focus-within {
-	z-index: 50;
-}
-[data-role='ps.proj-list'] {
-	flex: 1;
-	min-width: 0;
-}
-[data-role='ps.proj-acts'] {
-	align-items: center;
-	gap: 1px;
-	flex-shrink: 0;
-}
-[data-role='ps.proj-acts'] .sf-button {
-	color: var(--t3);
-}
-[data-role='ps.proj-row']:hover [data-role='ps.proj-acts'] .sf-button {
-	color: var(--t1);
-}
-[data-role='ps.proj-acts'] .sf-menu.open,
-[data-role='ps.proj-acts'] .sf-menu-pop {
-	z-index: 200;
-}
-[data-role='ps.list'] .sf-item {
-	padding-top: 3px;
-	padding-bottom: 3px;
-	border-radius: 5px;
-}
-[data-role='ps.list'] .sf-item-value {
-	font-size: 11px;
-}
-[data-role='ps.list'] .sf-item[data-tone='accent'] .sf-item-value {
-	color: var(--accent);
-	font-weight: 600;
-}
-[data-role='ps.list'] .sf-item[data-tone='success'] .sf-item-value {
-	color: var(--ok);
-	font-weight: 600;
-}
-[data-role='ps.list'] .sf-item[data-tone='warning'] .sf-item-value {
-	color: var(--warn);
-	font-weight: 600;
-}
-[data-role='ps.list'] .sf-item[data-tone='error'] .sf-item-value {
-	color: var(--bad);
-	font-weight: 600;
-}
-[data-role='ps.list'] .sf-item[data-tone='muted'] .sf-item-value {
-	color: var(--t4);
-}
-[data-role='ps.proj'] .sf-item-label,
-[data-role='ps.proj-cur'] .sf-item-label,
-[data-role='ps.proj-work'] .sf-item-label,
-[data-role='ps.proj-alert-ok'] .sf-item-label,
-[data-role='ps.proj-alert-warn'] .sf-item-label,
-[data-role='ps.proj-alert-bad'] .sf-item-label {
-	color: var(--t1);
-	font-weight: 600;
-}
-[data-role='ps.proj-dormant'] {
-	opacity: 0.52;
-	filter: grayscale(0.6);
-}
-[data-role='ps.proj-dormant'] .sf-item-label {
-	color: var(--t3);
-	font-weight: 450;
-}
-[data-role='ps.proj-alert-bad'] {
-	box-shadow: inset 2px 0 0 var(--bad);
-	background: rgb(from var(--bad) r g b / 10%);
-}
-[data-role='ps.proj-alert-warn'] {
-	box-shadow: inset 2px 0 0 var(--warn);
-	background: rgb(from var(--warn) r g b / 9%);
-}
-[data-role='ps.proj-alert-ok'] {
-	box-shadow: inset 2px 0 0 var(--ok);
-	background: rgb(from var(--ok) r g b / 9%);
-}
-[data-role='ps.proj-work'] .sf-item-ic,
-[data-role='ps.sub-work'] .sf-item-ic {
-	width: 12px;
-	height: 12px;
-	border-radius: 50%;
-	border: 1.8px solid rgb(from var(--accent) r g b / 24%);
-	border-top-color: var(--accent);
-	animation: ps-spin 0.8s linear infinite;
-}
-[data-role='ps.proj-work'] .sf-item-ic .ico,
-[data-role='ps.sub-work'] .sf-item-ic .ico {
-	opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-	[data-role='ps.proj-work'] .sf-item-ic,
-	[data-role='ps.sub-work'] .sf-item-ic {
-		animation: none;
-	}
-}
-[data-role='ps.sub-live'],
-[data-role='ps.sub-live-cur'],
-[data-role='ps.sub-work'],
-[data-role='ps.sub-warn'],
-[data-role='ps.sub-unseen-ok'],
-[data-role='ps.sub-done-ok'],
-[data-role='ps.sub-unseen-bad'],
-[data-role='ps.sub-done-bad'],
-[data-role='ps.sub-hist'],
-[data-role='ps.sub-hist-first'],
-[data-role='ps.sub-hist-pinned'],
-[data-role='ps.sub-hist-pinned-first'],
-[data-role='ps.sub-hist-more'],
-[data-role='ps.sub-empty'] {
-	padding-left: 20px;
-}
-[data-role='ps.sub-live'] .sf-item-label,
-[data-role='ps.sub-live-cur'] .sf-item-label,
-[data-role='ps.sub-work'] .sf-item-label {
-	color: var(--t1);
-}
-[data-role='ps.sub-live-cur'] {
-	background: rgb(from var(--accent) r g b / 10%);
-}
-[data-role='ps.sub-warn'] {
-	box-shadow: inset 2px 0 0 var(--warn);
-	background: rgb(from var(--warn) r g b / 10%);
-}
-[data-role='ps.sub-warn'] .sf-item-label {
-	color: var(--warn);
-}
-[data-role='ps.sub-unseen-ok'] {
-	box-shadow: inset 2px 0 0 var(--ok);
-	background: rgb(from var(--ok) r g b / 11%);
-}
-[data-role='ps.sub-done-ok'] {
-	box-shadow: inset 2px 0 0 rgb(from var(--ok) r g b / 45%);
-}
-[data-role='ps.sub-unseen-ok'] .sf-item-label,
-[data-role='ps.sub-done-ok'] .sf-item-label {
-	color: var(--ok);
-}
-[data-role='ps.sub-unseen-bad'] {
-	box-shadow: inset 2px 0 0 var(--bad);
-	background: rgb(from var(--bad) r g b / 12%);
-}
-[data-role='ps.sub-done-bad'] {
-	box-shadow: inset 2px 0 0 rgb(from var(--bad) r g b / 50%);
-}
-[data-role='ps.sub-unseen-bad'] .sf-item-label,
-[data-role='ps.sub-done-bad'] .sf-item-label {
-	color: var(--bad);
-}
-[data-role='ps.sub-hist-first'],
-[data-role='ps.sub-hist-pinned-first'] {
-	margin-top: 3px;
-	padding-top: 5px;
-	border-top: 1px dashed var(--l1);
-}
-[data-role='ps.sub-hist'],
-[data-role='ps.sub-hist-first'] {
-	opacity: 0.56;
-	filter: grayscale(0.75);
-}
-[data-role='ps.sub-hist'] .sf-item-label,
-[data-role='ps.sub-hist-first'] .sf-item-label {
-	color: var(--t3);
-}
-[data-role='ps.sub-hist-pinned'],
-[data-role='ps.sub-hist-pinned-first'] {
-	opacity: 0.80;
-}
-[data-role='ps.sub-hist-pinned'] .sf-item-label,
-[data-role='ps.sub-hist-pinned-first'] .sf-item-label {
-	color: var(--t2);
-}
-[data-role='ps.sub-hist-ctrl'] {
-	align-items: center;
-	justify-content: space-between;
-	padding: 2px 6px 2px 20px;
-	opacity: 0.72;
-}
-[data-role='ps.sub-hist-ctrl'] .sf-btn,
-[data-role='ps.sub-hist-ctrl'] .sf-text {
-	font-size: 11.5px;
-	color: var(--t3);
-}
-]])
 
--- Canvas click & right-click menu actions
-tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
-	if ev.owner ~= OWNER then return nil end
-
-	local act = if type(ev.act) == "string" and ev.act ~= "" and ev.act ~= "click" then ev.act else ""
-	local val = if type(ev.value) == "string" and ev.value ~= "" then ev.value else ""
-	local cmd = act
-	if act == "" or act == "menu" or act == "select" then
-		local key = tostring(ev.node or ""):match("([^.]+)$") or ""
-		cmd = if val:find("=", 1, true) then val else tap_actions[key] or key
-	elseif val ~= "" and not act:find("=", 1, true) then
-		cmd = act .. "=" .. val
-	end
+dispatch = function(ev, cx)
+	local cmd = ev.value
 
 	if cmd == "hide-sidebar" then
-		local st = load_sidebar()
-		st.visible = false
-		save_sidebar(st)
-		sync_sidebar(cx)
+		hide_sidebar()
 		return true
 	elseif cmd == "refresh-all" then
 		refresh_omp(cx)
@@ -1518,12 +881,13 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 		local p = find_project_by_id(reg, rest)
 		if p then split_in_project(cx, p, nil) end
 		return true
-	elseif verb == "new-agent" or verb == "new-omp" then
+	elseif verb == "new-agent" then
 		local p = find_project_by_id(reg, rest)
 		if p then split_in_project(cx, p, omp_command(p.cwd, nil)) end
 		return true
 	elseif verb == "new-blk" then
-		local pid, cmd_id = rest:match("^([^:]+):(.+)$")
+		local pid, block = rest:match("^([^:]+):(.+)$")
+		local cmd_id = block and BLOCK_ACTIONS[block]
 		local p = if pid then find_project_by_id(reg, pid) else nil
 		if p and cmd_id then
 			run_builtin_in_project(cx, p, cmd_id)
@@ -1566,12 +930,6 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 			end
 		end
 		sync_sidebar(cx)
-		return true
-	elseif verb == "focus-pane" then
-		local pane_id = tonumber(rest)
-		if pane_id then
-			pcall(function() cx.layout:focus(pane_id) end)
-		end
 		return true
 	elseif verb == "close-pane" then
 		local pane_id = tonumber(rest)
@@ -1674,125 +1032,7 @@ tern.on("canvas_action", function(ev: CanvasAction, cx: WindowCx): boolean?
 	end
 
 	return false
-end)
-
-tern.on("canvas_resized", function(ev: CanvasResized, _cx: WindowCx)
-	if ev.owner == OWNER and type(ev.sizes) == "table" and type(ev.sizes[1]) == "number" then
-		local st = load_sidebar()
-		local r = ev.sizes[1]
-		if r > 0.08 and r < 0.5 then
-			st.ratio = r
-			save_sidebar(st)
-		end
-	end
-end)
-
--- Native Status Bar Widget + Hover Card
-tern.chrome.widget(WIDGET_ID, {
-	name = "Projects",
-	description = "Persistent project spaces, omp history, and sidebar toggle",
-	icon = "folder",
-	styles = { "text" },
-	render = function(_pane: StatusPaneInfo?): WidgetView?
-		local reg = cached_registry
-		local live_by_id = {}
-		for _, s in cached_sessions do live_by_id[s.id] = s end
-
-		local total_fail, total_wait, total_work, total_done_new = 0, 0, 0, 0
-		for _, proj in reg.projects do
-			local c = proj.session_id and counts[proj.session_id]
-			if c then
-				total_fail += c.fail
-				total_wait += c.wait
-				total_work += c.work
-				total_done_new += c.done_new
-			end
-		end
-		local cur_proj = find_project_by_session_name(reg, cached_current_session_name)
-		local text = if cur_proj then cur_proj.name else "Projects"
-		local tone = if cur_proj then "ok" else "muted"
-		local function summary(fail: number, wait: number, work: number, done: number): string
-			local value = ""
-			if fail > 0 then value ..= " ✖" .. tostring(fail) end
-			if wait > 0 then value ..= " !" .. tostring(wait) end
-			if work > 0 then value ..= " ●" .. tostring(work) end
-			if done > 0 then value ..= " ✓" .. tostring(done) end
-			return value
-		end
-		text ..= summary(total_fail, total_wait, total_work, total_done_new)
-		if total_fail > 0 then tone = "bad"
-		elseif total_wait > 0 then tone = "warn"
-		elseif total_work > 0 then tone = "accent"
-		elseif total_done_new > 0 then tone = "ok" end
-
-		local card: { WidgetCardRow } = {}
-		table.insert(card, {
-			id = "__actions__",
-			label = "Workspace",
-			text = if cur_proj then cur_proj.name else (tostring(#reg.projects) .. " projects"),
-			tone = if cur_proj then "accent" else "muted",
-			actions = {
-				{ id = "toggle_sb", label = "Sidebar" },
-				{ id = "add", label = "+ Add" },
-			},
-		})
-
-		for _, proj in reg.projects do
-			if #card >= MAX_CARD_ROWS then break end
-			local live = proj.session_id and live_by_id[proj.session_id]
-			local is_cur = live ~= nil and cached_current_session_name ~= nil and live.name == cached_current_session_name
-			local c = (proj.session_id and counts[proj.session_id]) or { fail = 0, wait = 0, work = 0, done_new = 0 }
-			local st_lbl = if is_cur then "● Current" elseif live then "○ Live" else "· Idle"
-			st_lbl ..= summary(c.fail, c.wait, c.work, c.done_new)
-			table.insert(card, {
-				id = "p:" .. proj.id,
-				label = st_lbl,
-				text = proj.name,
-				tone = if c.fail > 0 then "bad" elseif c.wait > 0 then "warn" elseif c.work > 0 then "accent" elseif (c.done_new > 0 or is_cur) then "ok" else "muted",
-				actions = if is_cur
-					then { { id = "term", label = "+Term" }, { id = "omp", label = "+OMP" } }
-					else { { id = "switch", label = "Switch" }, { id = "omp", label = "+OMP" } },
-			})
-		end
-
-		return {
-			text = text,
-			icon = "folder",
-			tone = tone,
-			command = "plugin.tern-workspaces.toggle",
-			card = card,
-		}
-	end,
-})
-
-tern.on("widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean?
-	if ev.widget ~= WIDGET_ID then return nil end
-	if ev.row == "__actions__" then
-		if ev.act == "toggle_sb" then
-			local st = load_sidebar()
-			st.visible = not st.visible
-			save_sidebar(st)
-			sync_sidebar(cx)
-		elseif ev.act == "add" then
-			open_add_picker(cx, nil)
-		end
-		return true
-	end
-	local pid = ev.row:match("^p:(.+)$")
-	if pid then
-		local proj = find_project_by_id(load_registry(), pid)
-		if not proj then return true end
-		if ev.act == "switch" then
-			open_project(cx, proj)
-		elseif ev.act == "term" then
-			split_in_project(cx, proj, nil)
-		elseif ev.act == "omp" then
-			split_in_project(cx, proj, omp_command(proj.cwd, nil))
-		end
-		return true
-	end
-	return false
-end)
+end
 
 -- Native Files Drawer Header Buttons (quick pin folder + toggle Projects tree)
 tern.files.button({
@@ -1800,10 +1040,7 @@ tern.files.button({
 	title = "Toggle Projects (Ctrl+Alt+B)",
 	icon = "folder",
 	run = function(_files: FilesInfo, cx: WindowCx)
-		local st = load_sidebar()
-		st.visible = not st.visible
-		save_sidebar(st)
-		sync_sidebar(cx)
+		toggle_sidebar(cx)
 	end,
 })
 
@@ -1814,9 +1051,7 @@ tern.files.button({
 	run = function(files: FilesInfo, cx: WindowCx)
 		if files.root and files.root ~= "" then
 			add_project(cx, files.root)
-			local st = load_sidebar()
-			st.visible = true
-			save_sidebar(st)
+			if not mounted then toggle_sidebar(cx) end
 			refresh_omp(cx)
 			sync_sidebar(cx)
 		else
@@ -1847,10 +1082,15 @@ tern.chrome.window_title(function(win: WindowInfo): string?
 end)
 
 -- Lifecycle Events
-tern.on("window_start", function(cx)
+local started = false
+local function start(cx: WindowCx)
+	if started then return end
+	started = true
 	refresh_omp(cx)
-	sync_sidebar(cx)
-end)
+	if sidebar_visible() then show_sidebar(cx) else update_snapshot(cx) end
+end
+tern.on("window_start", start)
+tern.timer(50, start) -- Plugin reloads in an already open window.
 
 local function ensure_running_ticker(cx: WindowCx)
 	local has_running = false
@@ -1865,8 +1105,7 @@ local function ensure_running_ticker(cx: WindowCx)
 	if not has_running then
 		for _, p in cached_panes do
 			if
-				not is_sidebar_pane(cx, p.pane)
-				and not agent_panes[p.pane]
+				not agent_panes[p.pane]
 				and p.kind ~= "agent"
 				and (p.busy == true or p.running ~= nil)
 			then
@@ -1879,8 +1118,7 @@ local function ensure_running_ticker(cx: WindowCx)
 		running_tick_timer = tern.timer(2000, function(nx)
 			running_tick_timer = nil
 			if nx then
-				update_snapshot(nx)
-				refresh_all_canvases(nx)
+				sync_sidebar(nx)
 				ensure_running_ticker(nx)
 			end
 		end)
@@ -1944,7 +1182,7 @@ tern.on("pane_closed", function(ev: any, cx: WindowCx)
 	schedule_sync(cx)
 end)
 
-for _, ev_name in { "tab_created", "session_ended" } do
+for _, ev_name in { "tab_created", "tab_closed", "pane_created", "session_ended", "title" } do
 	tern.on(ev_name, function(_ev, cx)
 		schedule_sync(cx)
 	end)
@@ -2012,12 +1250,7 @@ tern.command({
 	title = "Project Spaces: Toggle Projects View",
 	icon = "folder",
 	keys = { if tern.runtime.os == "macos" then "cmd+alt+b" else "ctrl+alt+b" },
-	run = function(cx)
-		local st = load_sidebar()
-		st.visible = not st.visible
-		save_sidebar(st)
-		sync_sidebar(cx)
-	end,
+	run = toggle_sidebar,
 })
 
 tern.command({
@@ -2063,13 +1296,3 @@ tern.command({
 		end)
 	end,
 })
-
--- Show Projects view immediately on reload
-tern.timer(50, function(cx)
-	if cx then
-		refresh_omp(cx)
-		sync_sidebar(cx)
-	end
-end)
-
-tern.log.warn("tern-workspaces: booted (unified tree + native integration)")
