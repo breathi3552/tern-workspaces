@@ -45,9 +45,11 @@ desktop('restoring a renamed session in stages preserves the project through ano
   await rename(w, 'Custom');
   await w.click('Refresh projects', 'Button');
   await w.visible('Current project: Atlas', 'Button');
-  await rename(w, 'Renamed');
+  // A deliberate native rename is not an old auto-created duplicate.
+  await rename(w, 'Atlas-2');
   await w.wait('the project title after a native rename', async () => (await w.ctl('system')).title.startsWith('[Atlas]'));
   await w.command('New session');
+  await rename(w, 'Atlas');
   await w.visible('Atlas', 'Button');
   assert.doesNotMatch((await w.ctl('system')).title, /\[Atlas\]/);
   await w.close();
@@ -57,7 +59,7 @@ desktop('restoring a renamed session in stages preserves the project through ano
   await restarted.click(`Atlas${cwd}`, 'ListBoxOption');
   await restarted.visible('Current project: Atlas', 'Button');
   const state = await restarted.state();
-  assert.equal(state.sessions.find(s => s.current).name, 'Renamed');
+  assert.equal(state.sessions.find(s => s.current).name, 'Atlas-2');
   assert.equal(state.sessions.length, 2);
   assert.equal(state.focused.cwd, cwd);
   assert.match((await restarted.ctl('system')).title, /^\[Atlas\]/);

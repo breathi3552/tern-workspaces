@@ -10,6 +10,7 @@ type Project = {
 	name: string,
 	cwd: string,
 	session_name: string,
+	explicit_binding: boolean?,
 	session_id: number?,
 	host: number?,
 	expanded: boolean?,
@@ -289,16 +290,18 @@ local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession
 	-- Older releases cleared bindings on partial startup, then created name-2.
 	-- Prefer the original only with directory evidence, never close the copy.
 	for _, p in reg.projects do
+		if p.explicit_binding then continue end
 		local base, suffix = p.session_name:match("^(.*)%-(%d+)$")
 		if p.session_name ~= "" and (base ~= p.name or (tonumber(suffix) or 0) < 2) then continue end
 		local original = rooted(p, p.name)
 		if original then bound[p.id], taken[original.id] = original, true end
 	end
-	witnessed = bound
 	local changed = false
 	for _, p in reg.projects do
 		local live = bound[p.id]
 		if live and (p.session_id ~= live.id or p.host ~= live.host or p.session_name ~= live.name) then
+			-- A user rename (even "name-2") must never be treated as a legacy copy.
+			if p.session_name ~= live.name then p.explicit_binding = true end
 			p.session_id, p.host, p.session_name = live.id, live.host, live.name
 			changed = true
 		elseif not live and p.session_id then
@@ -307,6 +310,7 @@ local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession
 		end
 	end
 	if changed then save_registry(reg) end
+	witnessed = bound
 end
 
 local function active_project(cx: WindowCx): Project?
@@ -399,6 +403,7 @@ local function add_project(cx: WindowCx, cwd: string): Project?
 		end
 		if free then
 			project.session_id, project.host, project.session_name = current.id, current.host, current.name
+			project.explicit_binding = true
 			changed = true
 		end
 	end
@@ -771,9 +776,10 @@ local function ensure_project_session(cx: WindowCx, proj: Project): ManagedSessi
 	local created = cx.sessions:create({ name = stored.name, cwd = stored.cwd })
 	if created then
 		stored.session_id, stored.host, stored.session_name = created.id, created.host, created.name
+		stored.explicit_binding = true
+		save_registry(reg)
 		startup_ids[stored.id] = nil
 		witnessed[stored.id] = created
-		save_registry(reg)
 	end
 	return created
 end
