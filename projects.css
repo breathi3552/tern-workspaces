@@ -39,22 +39,23 @@
 .workspace-tree .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-tree .group { margin-bottom: 5px; }
 .workspace-tree .project .name { padding-left: 3px; }
-.workspace-tree .leaf, .workspace-tree .pages, .workspace-tree .badge {
+.workspace-tree .leaf, .workspace-tree .pages, .workspace-tree .summary {
 	display: flex; align-items: center; gap: 6px;
 }
+.workspace-tree .summary { flex-wrap: wrap; padding: 2px 8px 4px 31px; font-size: 11px; }
 .workspace-tree .leaf { width: 100%; padding-left: 22px; min-height: 28px; }
-.workspace-tree .leaf .ico, .workspace-tree .badge .ico { width: 13px; height: 13px; }
+.workspace-tree .leaf .ico { width: 13px; height: 13px; }
 .workspace-tree .label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-tree .block { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .workspace-tree .block .label { flex: none; }
 .workspace-tree .location { color: var(--t2); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-tree .active .label { font-weight: 600; }
-.workspace-tree .detail, .workspace-tree .badge { font-size: 11px; flex-shrink: 0; }
+.workspace-tree .detail { font-size: 11px; flex-shrink: 0; }
 .workspace-tree .heading { font-size: 12px; padding: 6px 8px 3px 22px; }
 .workspace-tree .pages { padding-left: 14px; font-size: 12px; }
 .workspace-tree .heading, .workspace-tree .history, .workspace-tree .pages { color: var(--t2); }
 .workspace-tree .active { background: rgb(from var(--accent) r g b / 10%); }
-.workspace-tree .waiting, .workspace-tree .wait { color: var(--warn); }
-.workspace-tree .working, .workspace-tree .work { color: var(--accent); }
-.workspace-tree .failed, .workspace-tree .fail { color: var(--bad); }
-.workspace-tree .done, .workspace-tree .done_new { color: var(--ok); }
+.workspace-tree .waiting { color: var(--warn); }
+.workspace-tree .working { color: var(--accent); }
+.workspace-tree .failed { color: var(--bad); }
+.workspace-tree .done { color: var(--ok); }
