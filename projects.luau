@@ -75,9 +75,10 @@ end
 local function history_row(ui, group, project, session)
 	local id = session.id
 	local resume = "resume-omp=" .. project.id .. ":" .. id
+	local label = session.title .. " · " .. id
 	local button = kit.el(group, "history-" .. id, "button", {
 		class = session.pinned and "leaf pinned" or "leaf history",
-		title = session.title .. " · " .. id, ["aria-label"] = session.title,
+		title = label, ["aria-label"] = session.duplicate and label or session.title,
 		on = {
 			click = action(ui, resume),
 			contextmenu = menu(ui, function()
@@ -93,7 +94,8 @@ local function history_row(ui, group, project, session)
 	})
 	kit.el(button, "icon", "span", { icon = session.pinned and "pin" or "history" })
 	kit.el(button, "title", "span", { class = "label", text = session.title })
-	kit.el(button, "time", "span", { class = "detail", text = session.when })
+	local detail = if session.duplicate then id:sub(-8) else session.when
+	kit.el(button, "time", "span", { class = "detail", text = detail })
 end
 
 local function project_row(ui, rows, project)

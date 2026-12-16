@@ -427,12 +427,14 @@ end
 local function live_sessions(agents: { AgentBlock }, panes: { PaneInfo }): { [string]: boolean }
 	local live = {}
 	local function record(command: string?)
-		if not command then return end
+		if type(command) ~= "string" then return end
 		local id = command:match("%-%-session%-id[=%s]+([%w_%-]+)")
 			or command:match("%-%-resume[=%s]+([%w_%-]+)") or command:match("%-%-session[=%s]+([%w_%-]+)")
 		if id then live[id] = true end
 	end
-	for _, agent in agents do record(agent.command) end
+	for _, agent in agents do
+		if agent.state ~= "exited" then record(agent.command) end
+	end
 	for _, pane in panes do if pane.running then record(pane.running.line) end end
 	return live
 end
@@ -458,6 +460,7 @@ local function project_history(proj: Project, live: { [string]: boolean })
 		local id = tostring(session.id)
 		table.insert(rows, {
 			id = id, title = tostring(session.title or id),
+			duplicate = session.duplicate,
 			when = ago(session.updatedAt), pinned = is_sess_pinned(cached_registry, id),
 		})
 	end
@@ -577,9 +580,16 @@ local function refresh_omp(cx: WindowCx?)
 				local by_id: { [string]: any } = {}
 				for _, list in decoded.byCwd do
 					if type(list) == "table" then
+						local titles = {}
 						for _, sess in list do
 							local sid = tostring(sess.id or "")
 							if sid ~= "" then by_id[sid] = sess end
+							local other = titles[sess.title]
+							if other then
+								other.duplicate, sess.duplicate = true, true
+							else
+								titles[sess.title] = sess
+							end
 						end
 					end
 				end
@@ -694,7 +704,19 @@ end
 
 local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
 	if not sid:match("^[%w_%-]+$") then cx:toast("error", "Invalid session ID", sid); return end
-	split_in_project(cx, proj, omp_command(proj.cwd, sid))
+	local project = find_project_by_id(load_registry(), proj.id)
+	local session = omp_by_id[sid]
+	if not project or not session or norm_path(session.cwd) ~= project.key or not tern.fs.exists(session.file) then
+		cx:toast("error", "OMP conversation no longer available", "Refresh history and select another conversation.")
+		refresh_omp(cx)
+		return
+	end
+	if live_sessions(cx.agents:list(), cx.session:panes())[sid] then
+		cx:toast("info", "OMP conversation already open", session.title)
+		sync_sidebar(cx)
+		return
+	end
+	split_in_project(cx, project, omp_command(project.cwd, sid))
 end
 
 local function browse_folder(cx: WindowCx)

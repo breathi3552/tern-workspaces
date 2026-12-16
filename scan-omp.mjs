@@ -169,6 +169,8 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
 
     if (!normPath(cwd)) { skipped++; return null; }
     if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");
+    // Only offer identities the OMP launcher can safely pass as one argument.
+    if (typeof id !== 'string' || !/^\w[\w-]*$/.test(id)) { skipped++; return null; }
     if (requirePinned && !pinned.has(id)) return null;
 
     if (size > HEAD_BYTES) title = getLatestTitle(filePath, stat, fd, size) || title;
