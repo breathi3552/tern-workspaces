@@ -27,6 +27,82 @@ desktop('a reused session name and stale ID do not grant ownership of another di
   assert.equal(state.focused.cwd, cwd);
 });
 
+async function enter(w, cwd) {
+  await w.wait('the shell prompt', async () => (await w.state()).focused?.prompt);
+  await w.ctl('type', JSON.stringify(`cd "${cwd}"`));
+  await w.ctl('key', 'Enter');
+  await w.wait('the shell in the registered folder', async () => (await w.state()).focused?.cwd === cwd);
+  await w.click('Refresh projects', 'Button');
+}
+
+desktop('a conflicting restored session stays unrelated after a split changes directory', async lab => {
+  register(lab, { name: 'Atlas', session_name: 'Default', session_id: 4 });
+  const w = await lab.open({ cwd: lab.project('Elsewhere') });
+  await w.ctl('locale', 'en-US');
+  await w.visible('Atlas', 'Button');
+  await w.command('Split right');
+  await w.wait('two unrelated shells', async () => (await w.state()).panes.length === 2);
+  await enter(w, lab.project('Atlas'));
+  await w.command('New session');
+  await w.command('Reload plugins');
+  await w.click('Atlas', 'Button', 'right');
+  await w.visible('Open', 'MenuItem');
+  assert.ok(!(await w.nodes()).some(n => n.name === 'Close session'));
+});
+
+desktop('a recycled session ID cannot regain ownership by changing the first shell directory', async lab => {
+  register(lab, { name: 'Atlas', session_name: 'Default', session_id: 4 });
+  const w = await lab.open({ cwd: lab.project('Elsewhere') });
+  await w.ctl('locale', 'en-US');
+  await w.visible('Atlas', 'Button');
+  await enter(w, lab.project('Atlas'));
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Atlas\]/);
+  await w.command('Reload plugins');
+  await w.click('Atlas', 'Button', 'right');
+  await w.visible('Open', 'MenuItem');
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Atlas\]/);
+});
+
+desktop('a manual registration cannot claim an unrelated session after cd or reload', async lab => {
+  const cwd = lab.project('Default');
+  const w = await lab.open();
+  await w.ctl('locale', 'en-US');
+  await w.command('Add Project');
+  await w.click(/手动输入路径/);
+  await w.visible(/./, 'TextInput');
+  await w.ctl('key', 'Ctrl+a');
+  await w.ctl('type', JSON.stringify(cwd));
+  await w.ctl('key', 'Enter');
+  await w.visible('Collapse Default', 'Button');
+  await enter(w, cwd);
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Default\]/);
+  await w.command('Reload plugins');
+  await w.visible('New in Default', 'Button');
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Default\]/);
+  await w.click('Default', 'Button');
+  await w.visible(/Rename the project or the conflicting session/);
+  assert.deepEqual((await w.state()).sessions.map(s => s.name), ['Default']);
+});
+
+desktop('an exact legacy binding beats a same-directory session with the unsuffixed name', async lab => {
+  const cwd = lab.project('Atlas');
+  const setup = await lab.open({ cwd });
+  await setup.ctl('locale', 'en-US');
+  await rename(setup, 'Atlas');
+  await setup.command('New session');
+  await rename(setup, 'Atlas-2');
+  const { sessions } = JSON.parse(execFileSync('tern', ['ls', '--json'], setup.options));
+  const bound = sessions.find(s => s.name === 'Atlas-2');
+  await setup.close();
+  register(lab, { name: 'Atlas', session_name: bound.name, session_id: bound.id });
+  const w = await lab.open({ cwd });
+  await w.click(/^(Current project: )?Atlas$/, 'Button');
+  await w.visible('Current project: Atlas', 'Button');
+  const state = await w.state();
+  assert.equal(state.sessions.find(s => s.current).name, 'Atlas-2');
+  assert.deepEqual(state.sessions.map(s => s.name).sort(), ['Atlas', 'Atlas-2']);
+});
+
 async function rename(w, name) {
   await w.command('Rename session');
   await w.ctl('key', 'Ctrl+a');

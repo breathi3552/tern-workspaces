@@ -11,6 +11,7 @@ type Project = {
 	cwd: string,
 	session_name: string,
 	explicit_binding: boolean?,
+	rejected_sessions: { [string]: boolean }?,
 	session_id: number?,
 	host: number?,
 	expanded: boolean?,
@@ -206,23 +207,25 @@ local function forget_deleted(sid: string, revision: string)
 	if index then table.remove(list, index) end
 end
 
-local function session_roots(tabs: { TabInfo }, panes: { PaneInfo })
-	local by_tab, roots = {}, {}
-	local function add(id: number, cwd: string?)
-		if cwd and cwd ~= "" then
-			roots[id] = roots[id] or {}
-			roots[id][norm_path(cwd)] = true
-		end
-	end
+-- Tern exposes current directories, not a session launch directory. Only
+-- consider the original shell in the first tab, once. A later cd, split or
+-- tab must never supply the evidence that a session previously lacked.
+local initial_roots: { [number]: string } = {}
+local function observe_roots(tabs: { TabInfo }, panes: { PaneInfo })
+	local first, shells = {}, {}
 	for _, tab in tabs do
-		by_tab[tab.id] = tab.session
-		add(tab.session, tab.cwd)
+		if tab.position == 1 and not initial_roots[tab.session] then first[tab.id] = tab.session end
 	end
 	for _, pane in panes do
-		local id = pane.tab and by_tab[pane.tab]
-		if id and pane.kind ~= "canvas" then add(id, pane.cwd) end
+		local id = pane.tab and first[pane.tab]
+		if id and (pane.kind == "terminal" or pane.kind == "agent")
+			and (not shells[id] or pane.pane < shells[id].pane) then
+			shells[id] = pane
+		end
 	end
-	return roots
+	for id, shell in shells do
+		if shell.cwd and shell.cwd ~= "" then initial_roots[id] = norm_path(shell.cwd) end
+	end
 end
 
 -- IDs can be recycled on restart. Only trust an ID across renames and cwd
@@ -239,14 +242,29 @@ local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession
 	end
 	local bound: { [string]: ManagedSession } = {}
 	local taken: { [number]: boolean } = {}
-	local roots = nil
+	local changed = false
+	for _, session in sessions do
+		if not initial_roots[session.id] and session.tabs > 0 then
+			observe_roots(tabs or cx.session:tabs(), panes or cx.session:panes())
+			break
+		end
+	end
 	local function rooted(p: Project, identity: string | number): ManagedSession?
 		local match = nil
 		for _, s in sessions do
 			if taken[s.id] or (p.host and p.host ~= s.host) then continue end
 			if s.name ~= identity and s.id ~= identity then continue end
-			roots = roots or session_roots(tabs or cx.session:tabs(), panes or cx.session:panes())
-			if not roots[s.id] or not roots[s.id][p.key] then continue end
+			local identity_key = tostring(s.host) .. ":" .. tostring(s.id)
+			if not initial_roots[s.id] or (p.rejected_sessions and p.rejected_sessions[identity_key]) then continue end
+			if initial_roots[s.id] ~= p.key then
+				-- A reload loses in-memory observations, not a known conflict.
+				if not bound[p.id] and s.name == identity then
+					local rejected = p.rejected_sessions or {}
+					rejected[identity_key] = true
+					p.rejected_sessions, changed = rejected, true
+				end
+				continue
+			end
 			if match then return nil end -- Ambiguous host in a legacy record.
 			match = s
 		end
@@ -278,17 +296,22 @@ local function reconcile(cx: WindowCx, reg: Registry, sessions: { ManagedSession
 		if renamed then bound[p.id], taken[renamed.id] = renamed, true end
 	end
 	-- Older releases cleared bindings on partial startup, then created name-2.
-	-- Prefer the original only with directory evidence, never close the copy.
+	-- Repair only missing or stale identities, not an exact saved binding.
 	for _, p in reg.projects do
-		if p.explicit_binding then continue end
+		local live = bound[p.id]
+		if p.explicit_binding or (live and p.host and live.id == startup_ids[p.id]) then continue end
 		local base, suffix = p.session_name:match("^(.*)%-(%d+)$")
 		if p.session_name ~= "" and (base ~= p.name or (tonumber(suffix) or 0) < 2) then continue end
 		local original = rooted(p, p.name)
-		if original then bound[p.id], taken[original.id] = original, true end
+		if original then
+			if live then taken[live.id] = nil end
+			bound[p.id], taken[original.id] = original, true
+		end
 	end
-	local changed = false
+
 	for _, p in reg.projects do
 		local live = bound[p.id]
+		if live and p.rejected_sessions then p.rejected_sessions, changed = nil, true end
 		if live and (p.session_id ~= live.id or p.host ~= live.host or p.session_name ~= live.name) then
 			-- A user rename (even "name-2") must never be treated as a legacy copy.
 			if p.session_name ~= live.name then p.explicit_binding = true end
@@ -365,7 +388,7 @@ local function ago(ts_ms: number?): string
 	return tostring(math.floor(h / 24)) .. "d"
 end
 
-local function add_project(cx: WindowCx, cwd: string): Project?
+local function add_project(cx: WindowCx, cwd: string, host: number): Project?
 	local key = norm_path(cwd)
 	if key == "" then
 		cx:toast("error", "Project name required", "Enter a folder path with a non-empty name.")
@@ -374,24 +397,29 @@ local function add_project(cx: WindowCx, cwd: string): Project?
 	local reg = load_registry()
 	reconcile(cx, reg, cx.sessions:list())
 	local existing = find_project_by_key(reg, key)
+	if existing and existing.host and existing.host ~= host then
+		cx:toast("error", "Folder already registered on another host", existing.name)
+		return nil
+	end
 	local name = if existing then existing.name else project_name(cx, reg, base_name(cwd), nil)
 	if not name then return nil end
 	local project: Project = existing or {
 		id = tostring(math.floor(tern.now())) .. "-" .. tostring(#reg.projects + 1),
 		key = key, name = name, cwd = cwd, session_name = "",
+		host = host, explicit_binding = true,
 	}
 	local changed = not existing
 	local target = content_target(cx)
 	local pane = target and cx.session:pane(target)
 	local current = cx.sessions:current()
-	if not project.session_id and current and pane and norm_path(pane.cwd) == key
-		and (not project.host or project.host == current.host)
+	if not project.session_id and current and current.host == host and pane and norm_path(pane.cwd) == key
 		and (project.session_name == "" or project.session_name == current.name) then
 		local free = true
 		for _, other in witnessed do
 			if other.id == current.id and other.host == current.host then free = false; break end
 		end
 		if free then
+			project.rejected_sessions = nil
 			project.session_id, project.host, project.session_name = current.id, current.host, current.name
 			project.explicit_binding = true
 			changed = true
@@ -480,7 +508,7 @@ local function close_legacy_projects(cx: WindowCx)
 	-- The split version only created Projects canvases. Tern retains their
 	-- creator across reloads; titles also belong to unrelated user content.
 	for _, canvas in cx.canvas:list() do
-		if canvas.owner == tern.plugin.id then
+		if canvas.owner == tern.plugin.id or canvas.owner == "tern-project-spaces" then
 			local ok, err = pcall(function() cx.layout:close(canvas.pane) end)
 			if not ok then cx:toast("warning", "Could not close old Projects split", tostring(err)) end
 		end
@@ -638,6 +666,22 @@ local function can_close(sessions: { ManagedSession }, target: ManagedSession): 
 	return false
 end
 
+-- Menu order and allowed actions share one declaration. The view only
+-- returns an ID; never execute an arbitrary command supplied by the UI.
+local LAUNCH_MENU = {
+	{ id = "new_agent_block", label = "Agent" },
+	{ id = "new_shell_block", label = "Terminal" },
+	{ id = "new_browser_block", label = "Browser", separator = true },
+	{ id = "new_note", label = "Note" },
+	{ id = "new_database", label = "Database" },
+	{ id = "new_notebook", label = "Notebook" },
+	{ id = "new_board_block", label = "Board" },
+	{ id = "new_canvas_block", label = "Canvas" },
+	{ id = "new_task_manager_block", label = "Task Manager" },
+	{ id = "new_screen_block", label = "Screen" },
+	{ id = "new_git_block", label = "Git" },
+}
+
 -- A native menu can outlive its session. Keep the binding the user actually saw.
 local function launch_target(project: Project): string
 	return project.id .. ":" .. tostring(project.host) .. ":" .. tostring(project.session_id)
@@ -673,7 +717,7 @@ local function build_model(_cx: WindowCx)
 			close_target = if session and can_close(cached_sessions, session) then target else nil,
 		})
 	end
-	local model = { projects = projects }
+	local model = { projects = projects, launches = LAUNCH_MENU }
 	ticking_model = if next(clocks) then model else nil
 	if ticking_model and not running_tick_timer then running_tick_timer = tern.timer(1000, tick) end
 	return model
@@ -822,6 +866,7 @@ local function ensure_project_session(cx: WindowCx, proj: Project): ManagedSessi
 	local created = cx.sessions:create({ name = stored.name, cwd = stored.cwd })
 	if created then
 		stored.session_id, stored.host, stored.session_name = created.id, created.host, created.name
+		stored.rejected_sessions = nil
 		stored.explicit_binding = true
 		save_registry(reg)
 		-- Launchers validate their original selection against the resulting session.
@@ -930,13 +975,13 @@ local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
 	split_in_project(cx, project, omp_command(project.cwd, sid))
 end
 
-local function register_folder(cx: WindowCx, cwd: string)
-	if not add_project(cx, cwd) then return end
+local function register_folder(cx: WindowCx, cwd: string, host: number)
+	if not add_project(cx, cwd, host) then return end
 	show_sidebar(cx)
 	refresh_omp(cx)
 end
 
-local function browse_folder(cx: WindowCx)
+local function browse_folder(cx: WindowCx, host: number)
 	if picking_folder then return end
 	picking_folder = true
 	local ps_script = table.concat({
@@ -961,7 +1006,7 @@ local function browse_folder(cx: WindowCx)
 		if res.status ~= 0 then
 			next_cx:toast("error", "Folder picker failed", res.stderr or "Use manual path entry")
 		elseif picked ~= "" then
-			register_folder(next_cx, picked)
+			register_folder(next_cx, picked, host)
 		end
 	end)
 	if not started then
@@ -971,12 +1016,19 @@ local function browse_folder(cx: WindowCx)
 end
 
 local function open_add_picker(cx: WindowCx, preferred_dir: string?)
+	local host = cx.hosts:current().id
+	-- The Windows picker and OMP index live on the desktop, even while
+	-- the current terminal and manual path entry target a remote host.
+	local desktop = nil
+	for _, machine in cx.hosts:list() do
+		if machine.kind == "local" then desktop = machine.id; break end
+	end
 	local reg = load_registry()
 	local existing_keys: { [string]: boolean } = {}
 	for _, p in reg.projects do existing_keys[p.key] = true end
 
 	local items: { PickItem } = {}
-	if tern.runtime.os == "windows" then
+	if desktop and tern.runtime.os == "windows" then
 		table.insert(items, { label = "Browse on Windows host…", icon = "folder", id = "browse" })
 	end
 
@@ -985,13 +1037,13 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 	if cur_key ~= "" and not existing_keys[cur_key] then
 		table.insert(items, {
 			label = "添加当前目录：" .. base_name(cur_dir),
-			detail = cur_dir, icon = "folder-plus", cwd = cur_dir,
+			detail = cur_dir, icon = "folder-plus", cwd = cur_dir, host = host,
 		})
 	end
 
 	local candidates: { { cwd: string, count: number, latest: number } } = {}
 	for k, list in omp_by_cwd do
-		if not existing_keys[k] and k ~= cur_key and type(list) == "table" and #list > 0 then
+		if desktop and not existing_keys[k] and k ~= cur_key and type(list) == "table" and #list > 0 then
 			local first = list[1]
 			if type(first.cwd) == "string" and first.cwd ~= "" then
 				table.insert(candidates, {
@@ -1006,7 +1058,7 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 	for _, c in candidates do
 		table.insert(items, {
 			label = base_name(c.cwd) .. "  (" .. tostring(c.count) .. " 个 OMP 会话)",
-			detail = c.cwd, icon = "history", cwd = c.cwd,
+			detail = c.cwd, icon = "history", cwd = c.cwd, host = desktop,
 		})
 	end
 
@@ -1014,14 +1066,14 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 
 	cx:pick({ items = items, placeholder = "添加项目文件夹…" }):next(function(choice, _err, next_cx)
 		if not choice or not next_cx then return end
-		if choice.id == "browse" then
-			browse_folder(next_cx)
+		if choice.id == "browse" and desktop then
+			browse_folder(next_cx, desktop)
 		elseif choice.id == "manual" then
 			next_cx:prompt({ value = cur_dir, placeholder = "输入项目目录路径", action = "添加项目" }):next(function(val, _e2, nx2)
-				if val and nx2 then register_folder(nx2, clean_name(val)) end
+				if val and nx2 then register_folder(nx2, clean_name(val), host) end
 			end)
 		elseif choice.cwd then
-			register_folder(next_cx, choice.cwd)
+			register_folder(next_cx, choice.cwd, choice.host)
 		end
 	end)
 end
@@ -1152,12 +1204,6 @@ local function resolve_block(cx: WindowCx, reg: Registry, target: string): (numb
 	return nil, nil
 end
 
-local BLOCK_ACTIONS: { [string]: string } = {
-	Browser = "new_browser_block", Note = "new_note", Database = "new_database",
-	Notebook = "new_notebook", Board = "new_board_block", Canvas = "new_canvas_block",
-	["Task Manager"] = "new_task_manager_block", Screen = "new_screen_block", Git = "new_git_block",
-}
-
 dispatch = function(ev, cx)
 	local cmd = ev.value
 
@@ -1195,12 +1241,17 @@ dispatch = function(ev, cx)
 		if not p or launch_target(p) ~= target then
 			cx:toast("error", "Project changed", "Reopen the project menu to choose a destination.")
 			sync_sidebar(cx)
-		elseif block == "Terminal" then
+		elseif block == "new_shell_block" then
 			split_in_project(cx, p, nil)
-		elseif block == "Agent" then
+		elseif block == "new_agent_block" then
 			split_in_project(cx, p, omp_command(p.cwd, nil))
-		elseif block and BLOCK_ACTIONS[block] then
-			run_builtin_in_project(cx, p, BLOCK_ACTIONS[block])
+		else
+			for _, item in LAUNCH_MENU do
+				if item.id == block then
+					run_builtin_in_project(cx, p, item.id)
+					break
+				end
+			end
 		end
 		return true
 	elseif verb == "rename" then
@@ -1302,7 +1353,13 @@ tern.files.button({
 	icon = "folder-plus",
 	run = function(files: FilesInfo, cx: WindowCx)
 		if files.root and files.root ~= "" then
-			register_folder(cx, files.root)
+			for _, host in cx.hosts:list() do
+				if host.name == files.host then
+					register_folder(cx, files.root, host.id)
+					return
+				end
+			end
+			cx:toast("error", "Project host unavailable", files.host)
 		else
 			open_add_picker(cx, nil)
 		end
@@ -1394,6 +1451,7 @@ tern.on("pane_closed", function(ev: any, cx: WindowCx)
 end)
 
 tern.on("session_ended", function(ev, cx)
+	initial_roots[ev.session] = nil
 	for id, previous in startup_ids do
 		if previous == ev.session then startup_ids[id] = nil end
 	end

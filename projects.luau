@@ -18,20 +18,17 @@ local function menu(ui, items, anchor)
 	end
 end
 
-local function new_items(project)
+local function new_items(project, launches, items)
 	local prefix = "launch=" .. project.launch_target .. ":"
-	local items = {
-		{ id = prefix .. "Agent", label = "Agent" },
-		{ id = prefix .. "Terminal", label = "Terminal" },
-		"-",
-	}
-	for _, label in { "Browser", "Note", "Database", "Notebook", "Board", "Canvas", "Task Manager", "Screen", "Git" } do
-		table.insert(items, { id = prefix .. label, label = label })
+	items = items or {}
+	for _, launch in launches do
+		if launch.separator then table.insert(items, "-") end
+		table.insert(items, { id = prefix .. launch.id, label = launch.label })
 	end
 	return items
 end
 
-local function project_menu(project)
+local function project_menu(project, launches)
 	local id = project.id
 	local items = {
 		{ id = "open=" .. id, label = project.live and "Switch" or "Open" },
@@ -42,8 +39,7 @@ local function project_menu(project)
 	end
 	table.insert(items, { id = "del-proj=" .. id, label = "Remove", destructive = true })
 	table.insert(items, "-")
-	for _, item in new_items(project) do table.insert(items, item) end
-	return items
+	return new_items(project, launches, items)
 end
 
 local function pane_row(ui, group, project, pane)
@@ -105,7 +101,7 @@ local function history_row(ui, group, project, session)
 	kit.el(button, "time", "span", { class = "detail", text = detail })
 end
 
-local function project_row(ui, rows, project)
+local function project_row(ui, rows, project, launches)
 	local group = kit.el(rows, project.id, "div", { class = "group" })
 	local row = kit.el(group, "row", "div", { class = project.current and "project current" or "project" })
 	local fold = project.expanded and "Collapse " or "Expand "
@@ -115,7 +111,7 @@ local function project_row(ui, rows, project)
 		["aria-label"] = project.current and ("Current project: " .. project.name) or project.name,
 		on = {
 			click = action(ui, "open=" .. project.id),
-			contextmenu = menu(ui, function() return project_menu(project) end),
+			contextmenu = menu(ui, function() return project_menu(project, launches) end),
 		},
 	})
 	if project.counts then
@@ -128,7 +124,7 @@ local function project_row(ui, rows, project)
 			end
 		end
 	end
-	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project) end))
+	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project, launches) end))
 	if not project.expanded then return end
 	for _, pane in project.panes do pane_row(ui, group, project, pane) end
 	local history = project.history
@@ -166,7 +162,7 @@ local function render(ui, model)
 				class = "add", text = "Add a project folder", on = { click = action(ui, "add-project") },
 			})
 		end
-		for _, project in model.projects do project_row(ui, rows, project) end
+		for _, project in model.projects do project_row(ui, rows, project, model.launches) end
 	end)
 end
 

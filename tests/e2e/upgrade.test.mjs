@@ -5,14 +5,15 @@ import { join } from 'node:path';
 import { desktop } from './desktop.mjs';
 import { isolateOmp, transcript } from './omp.mjs';
 
-function installLegacy(lab) {
+function installLegacy(lab, owner = 'tern-workspaces') {
   isolateOmp(lab);
   const link = join(lab.config, 'plugins', 'tern-workspaces.path');
   const current = readFileSync(link, 'utf8');
   const legacy = join(lab.root, 'legacy');
   mkdirSync(legacy);
   for (const file of ['plugin.toml', 'window.luau', 'scan-omp.mjs', 'manage-omp.mjs']) {
-    writeFileSync(join(legacy, file), execFileSync('git', ['show', `2bc44405448c40a6b19bd2c98963aee3b61e3490:${file}`], { cwd: current }));
+    const source = execFileSync('git', ['show', `2bc44405448c40a6b19bd2c98963aee3b61e3490:${file}`], { cwd: current, encoding: 'utf8' });
+    writeFileSync(join(legacy, file), source.replaceAll('tern-workspaces', owner));
   }
   writeFileSync(link, legacy);
   return () => writeFileSync(link, current);
@@ -54,6 +55,27 @@ async function previousWindow(lab) {
   await w.visible('Collapse', 'Button');
   return w;
 }
+
+desktop('upgrading the former tern-project-spaces creator reclaims only its own split', async lab => {
+  installNotes(lab);
+  const upgrade = installLegacy(lab, 'tern-project-spaces');
+  const w = await lab.open();
+  await w.ctl('locale', 'en-US');
+  await w.wait('the former Projects split', async () => (await w.state()).panes.length === 2);
+  const shell = (await w.state()).focused.id;
+  await renameTab(w, 'Planning session');
+  await w.command('Open planning notes');
+  await w.visible('Planning notes');
+  const notes = (await w.state()).focused.id;
+  await w.close();
+  upgrade();
+  const next = await lab.open();
+  await next.visible('Hide Projects', 'Button');
+  await next.click('Hide Projects', 'Button');
+  await next.click('Planning session', 'Button');
+  await next.visible('Planning notes');
+  assert.deepEqual((await next.state()).panes.map(p => p.id).sort(), [shell, notes].sort());
+});
 
 desktop('a live upgrade preserves names, pins, widgets and unrelated Projects content', async lab => {
   const upgrade = installLegacy(lab);
