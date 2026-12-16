@@ -118,14 +118,13 @@ local function project_row(ui, rows, project)
 			contextmenu = menu(ui, function() return project_menu(project) end),
 		},
 	})
-	local counts = project.counts
-	if counts then
-		for _, kind in { "fail", "wait", "work", "done_new" } do
-			if counts[kind] > 0 then
-				local badge = kit.el(row, "badge", "span", { class = "badge " .. kind })
-				kit.el(badge, "icon", "span", { icon = ({ fail = "x", wait = "warn", work = "activity", done_new = "check" })[kind] })
-				kit.el(badge, "count", "span", { text = tostring(counts[kind]) })
-				break
+	if project.counts then
+		local summary = kit.el(group, "summary", "div", { class = "summary" })
+		for _, kind in { "failed", "waiting", "working", "done", "unread" } do
+			local count = project.counts[kind]
+			if count then
+				local label = if kind == "working" then "running" else kind
+				kit.el(summary, kind, "span", { class = kind, text = count .. " " .. label })
 			end
 		end
 	end
