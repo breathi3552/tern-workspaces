@@ -10,6 +10,10 @@
 #sidebar:has(> .tn-vt):has(> .tn-vt-find) > .plugin-mount[data-plugin="tern-workspaces"]:has(.workspace-tree) {
 	flex: 1; max-height: none;
 }
+/* Constrain Tern's intermediate wrapper so the rows, not the mount, scroll. */
+#sidebar > .plugin-mount[data-plugin="tern-workspaces"] > .plugin-ui {
+	display: flex; flex-direction: column; min-height: 0; flex: 1;
+}
 .workspace-tree {
 	display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1;
 	font-size: 13px; color: var(--t1); padding: 4px;
@@ -41,6 +45,10 @@
 .workspace-tree .leaf { width: 100%; padding-left: 22px; min-height: 28px; }
 .workspace-tree .leaf .ico, .workspace-tree .badge .ico { width: 13px; height: 13px; }
 .workspace-tree .label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-tree .block { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.workspace-tree .block .label { flex: none; }
+.workspace-tree .location { color: var(--t2); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-tree .active .label { font-weight: 600; }
 .workspace-tree .detail, .workspace-tree .badge { font-size: 11px; flex-shrink: 0; }
 .workspace-tree .heading { font-size: 12px; padding: 6px 8px 3px 22px; }
 .workspace-tree .pages { padding-left: 14px; font-size: 12px; }

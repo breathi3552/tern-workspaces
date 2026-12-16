@@ -12,9 +12,9 @@ local function tool(parent, key, label, icon, click)
 	})
 end
 
-local function menu(ui, items)
+local function menu(ui, items, anchor)
 	return function(_, ev)
-		ui.menu(ev.key, items(), { x = ev.clientX, y = ev.clientY })
+		ui.menu(anchor or ev.key, items(), { x = ev.clientX, y = ev.clientY })
 	end
 end
 
@@ -46,29 +46,34 @@ local function project_menu(project)
 end
 
 local function pane_row(ui, group, project, pane)
-	local id = tostring(pane.id)
-	local focus = "switch-tab=" .. project.id .. ":" .. id
+	local target = project.id .. ":" .. pane.id
+	local focus = "focus-block=" .. target
 	local status = pane.status
 	local state = ({ waiting = "Waiting", working = "Running", done = "Done", failed = "Failed" })[status.kind]
 	local detail = state or ""
 	if status.text ~= "" then detail ..= " " .. status.text end
 	if status.unseen then detail ..= " · Unread" end
-	local label = pane.label .. (detail ~= "" and (" · " .. detail) or "")
-	local button = kit.el(group, "pane-" .. id, "button", {
-		class = "leaf " .. status.kind .. (project.current and pane.focused and " active" or ""),
+	local focused = project.current and pane.focused
+	local label = pane.label .. " · " .. pane.location .. (detail ~= "" and (" · " .. detail) or "")
+	if focused then label ..= " · Focused" end
+	local button = kit.el(group, "pane-" .. pane.id, "button", {
+		class = "leaf " .. status.kind .. (focused and " active" or ""),
 		title = label, ["aria-label"] = label,
 		on = {
 			click = action(ui, focus),
+			-- Keep the menu anchored if a refresh removes the target while it is open.
 			contextmenu = menu(ui, function()
 				return {
 					{ id = focus, label = "Focus" },
-					{ id = "close-pane=" .. id, label = "Close", destructive = true },
+					{ id = "close-block=" .. target, label = "Close", destructive = true },
 				}
-			end),
+			end, group.key),
 		},
 	})
-	kit.el(button, "icon", "span", { icon = status.icon })
-	kit.el(button, "label", "span", { class = "label", text = pane.label })
+	kit.el(button, "icon", "span", { icon = pane.icon })
+	local block = kit.el(button, "block", "span", { class = "block" })
+	kit.el(block, "label", "span", { class = "label", text = pane.label })
+	kit.el(block, "location", "span", { class = "location", text = pane.location })
 	if detail ~= "" then kit.el(button, "status", "span", { class = "detail", text = detail }) end
 end
 
