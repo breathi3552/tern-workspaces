@@ -518,6 +518,18 @@ local function eval_pane_status(p: PaneInfo, ag: AgentBlock?, focused_pane: numb
 	}
 end
 
+-- A daemon restore can deliver old tabs after window_start.
+local function close_legacy_projects(cx: WindowCx)
+	-- The split version only created Projects canvases. Tern retains their
+	-- creator across reloads; titles also belong to unrelated user content.
+	for _, canvas in cx.canvas:list() do
+		if canvas.owner == tern.plugin.id then
+			local ok, err = pcall(function() cx.layout:close(canvas.pane) end)
+			if not ok then cx:toast("warning", "Could not close old Projects split", tostring(err)) end
+		end
+	end
+end
+
 local statuses: { [number]: EvaluatedStatus } = {}
 local counts: { [number]: { fail: number, wait: number, work: number, done_new: number } } = {}
 local function update_snapshot(cx: WindowCx)
@@ -539,7 +551,12 @@ local function update_snapshot(cx: WindowCx)
 	for _, ag in cached_agents do by_pane[ag.pane] = ag end
 	table.clear(statuses)
 	table.clear(counts)
+	local checked_canvases = false
 	for _, pane in cached_panes do
+		if pane.block == "tern.canvas" and not checked_canvases then
+			checked_canvases = true
+			close_legacy_projects(cx)
+		end
 		local sid = pane.tab and by_tab[pane.tab]
 		if sid and (by_pane[pane.pane] or pane.kind == "agent") then
 			local st = eval_pane_status(pane, by_pane[pane.pane], cached_focused_pane)
