@@ -17,7 +17,8 @@ desktop('resuming one OMP conversation leaves its namesake available and preserv
   await w.click(/添加当前目录.*Atlas/);
   const shell = (await w.state()).focused;
   await w.visible('OMP history');
-  const rows = async () => (await w.nodes()).filter(n => n.role === 'Button' && n.name.startsWith('Same topic · '));
+  const rows = async () => (await w.nodes()).filter(n =>
+    n.role === 'Button' && (n.name.includes(first.id) || n.name.includes(second.id)));
   assert.equal((await rows()).length, 2);
   // A vanished file must not count as opened, or stop a later retry.
   renameSync(first.path, first.path + '.offline');
