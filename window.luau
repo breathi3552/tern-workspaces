@@ -68,29 +68,88 @@ local function base_name(p: string): string
 	return s:match("([^\\/]+)$") or s
 end
 
+local function storage_failure(key: string, saving: boolean, detail: any)
+	local title = if saving then "Could not save projects" else "Could not read projects"
+	local message = key .. ": " .. tostring(detail)
+	tern.timer(1, function(cx) if cx then cx:toast("error", title, message) end end)
+	error(title .. ": " .. message)
+end
+
 local function storage(fn: any, key: string, ...: any): any
 	local ok, result = pcall(fn, key, ...)
-	if not ok then
-		local message = "Workspace storage " .. key .. ": " .. tostring(result)
-		tern.log.warn(message)
-		tern.timer(1, function(cx) if cx then cx:toast("error", "Workspace storage failed", message) end end)
-		error(message)
-	end
+	if not ok then storage_failure(key, fn == tern.kv.set, result) end
 	return result
 end
 
-local function load_registry(): Registry
-	local val = storage(tern.kv.get, REGISTRY_KEY)
-	if val == nil then val = { projects = {} } end
-	assert(type(val) == "table" and type(val.projects) == "table", "Invalid project registry")
-	cached_registry = val
-	return val
+local function clean_name(name: string): string
+	return name:match("^%s*(.-)%s*$") or ""
+end
+
+local function project_name(cx: WindowCx, reg: Registry, value: string, except: Project?): string?
+	local name = clean_name(value)
+	if name == "" then
+		cx:toast("error", "Project name required", "Enter a non-empty name.")
+		return nil
+	end
+	local key = name:lower()
+	for _, p in reg.projects do
+		if p ~= except and p.name:lower() == key then
+			cx:toast("error", "Project name already in use", p.name .. " — " .. p.cwd)
+			return nil
+		end
+	end
+	return name
 end
 
 local function save_registry(reg: Registry)
 	storage(tern.kv.set, REGISTRY_KEY, reg)
-	cached_registry = reg
-	pcall(tern.chrome.refresh)
+end
+
+-- Reserve all original names before assigning suffixes to legacy duplicates.
+local function migrate_project_names(reg: Registry)
+	local owners = {}
+	local changed = false
+	for _, p in reg.projects do
+		local name = clean_name(p.name)
+		if name == "" then name = clean_name(base_name(p.cwd)) end
+		if name == "" then name = "Project" end
+		if name ~= p.name then p.name, changed = name, true end
+		local key = name:lower()
+		owners[key] = owners[key] or p
+	end
+	for _, p in reg.projects do
+		if owners[p.name:lower()] ~= p then
+			local n, name = 2, p.name
+			repeat
+				name = p.name .. " (" .. tostring(n) .. ")"
+				n += 1
+			until not owners[name:lower()]
+			owners[name:lower()] = p
+			p.name, changed = name, true
+		end
+	end
+	if changed then save_registry(reg) end
+end
+
+local names_checked = false
+local function load_registry(): Registry
+	local val = storage(tern.kv.get, REGISTRY_KEY)
+	if val == nil then val = { projects = {} } end
+	if type(val) ~= "table" or type(val.projects) ~= "table" then
+		storage_failure(REGISTRY_KEY, false, "Invalid project registry")
+	end
+	for i, p in val.projects do
+		if type(i) ~= "number" or type(p) ~= "table" or type(p.id) ~= "string"
+			or type(p.cwd) ~= "string" or type(p.key) ~= "string" or type(p.name) ~= "string"
+			or type(p.session_name) ~= "string" then
+			storage_failure(REGISTRY_KEY, false, "Invalid project record: " .. tostring(i))
+		end
+	end
+	if not names_checked then
+		migrate_project_names(val)
+		names_checked = true
+	end
+	return val
 end
 
 local function sidebar_visible(): boolean
@@ -258,30 +317,38 @@ end
 
 local function add_project(cx: WindowCx, cwd: string): Project?
 	local key = norm_path(cwd)
-	if key == "" then return nil end
+	if key == "" then
+		cx:toast("error", "Project name required", "Enter a folder path with a non-empty name.")
+		return nil
+	end
 	local reg = load_registry()
 	reconcile(reg, cx.sessions:list())
 	local existing = find_project_by_key(reg, key)
+	local name = if existing then existing.name else project_name(cx, reg, base_name(cwd), nil)
+	if not name then return nil end
 	local project: Project = existing or {
 		id = tostring(math.floor(tern.now())) .. "-" .. tostring(#reg.projects + 1),
-		key = key, name = base_name(cwd), cwd = cwd, session_name = "",
+		key = key, name = name, cwd = cwd, session_name = "",
 	}
-	project.expanded = true
+	local changed = not existing
 	local target = content_target(cx)
 	local pane = target and cx.session:pane(target)
 	local current = cx.sessions:current()
-	if not project.session_id and current and pane and norm_path(pane.cwd) == key then
+	if not project.session_id and current and pane and norm_path(pane.cwd) == key
+		and (not project.host or project.host == current.host)
+		and (project.session_name == "" or project.session_name == current.name) then
 		local free = true
 		for _, other in reg.projects do
 			if other.session_id == current.id then free = false; break end
 		end
 		if free then
 			project.session_id, project.host, project.session_name = current.id, current.host, current.name
+			changed = true
 		end
 	end
 	if not existing then table.insert(reg.projects, project) end
-	save_registry(reg)
-	cx:toast("success", if existing then "Project updated" else "Project added", project.name)
+	if changed then save_registry(reg) end
+	cx:toast("success", if existing then "Project already registered" else "Project added", project.name)
 	return project
 end
 
@@ -384,12 +451,13 @@ end
 local statuses: { [number]: EvaluatedStatus } = {}
 local counts: { [number]: { fail: number, wait: number, work: number, done_new: number } } = {}
 local function update_snapshot(cx: WindowCx)
-	load_registry()
+	local reg = load_registry()
 	local ok_s, list = pcall(function() return cx.sessions:list() end)
 	if ok_s and type(list) == "table" then
 		cached_sessions = list
-		reconcile(cached_registry, list)
+		reconcile(reg, list)
 	end
+	cached_registry = reg
 	local ok_a, ags = pcall(function() return cx.agents:list() end)
 	if ok_a and type(ags) == "table" then
 		cached_agents = ags
@@ -697,21 +765,15 @@ local function resume_omp_in_project(cx: WindowCx, proj: Project, sid: string)
 	split_in_project(cx, proj, omp_command(proj.cwd, sid))
 end
 
+local function register_folder(cx: WindowCx, cwd: string)
+	if not add_project(cx, cwd) then return end
+	show_sidebar(cx)
+	refresh_omp(cx)
+end
+
 local function browse_folder(cx: WindowCx)
 	if picking_folder then return end
-	if tern.runtime.os ~= "windows" then
-		cx:prompt({ value = focused_cwd(cx), placeholder = "Project folder path", action = "Add" }):next(function(val, _err, next_cx)
-			if val and val ~= "" and next_cx then
-				add_project(next_cx, val)
-				refresh_omp(next_cx)
-				sync_sidebar(next_cx)
-			end
-		end)
-		return
-	end
-
 	picking_folder = true
-	local start_dir = focused_cwd(cx):gsub("'", "''")
 	local ps_script = table.concat({
 		"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
 		"Add-Type -AssemblyName System.Windows.Forms;",
@@ -720,24 +782,27 @@ local function browse_folder(cx: WindowCx)
 		"$dlg = New-Object System.Windows.Forms.FolderBrowserDialog;",
 		"$dlg.Description = 'Select a project folder';",
 		"$dlg.UseDescriptionForTitle = $true;",
-		"if (Test-Path -LiteralPath '" .. start_dir .. "') { $dlg.SelectedPath = '" .. start_dir .. "' };",
+		"if (Test-Path -LiteralPath $env:TERN_PROJECT_FOLDER) { $dlg.SelectedPath = $env:TERN_PROJECT_FOLDER };",
 		"$res = $dlg.ShowDialog($owner);",
 		"$owner.Dispose();",
 		"if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write(\"`nTERN_PICKED_START:\" + $dlg.SelectedPath + \":TERN_PICKED_END`n\") }",
 	}, " ")
 
-	tern.process.run({ "pwsh", "-NoProfile", "-STA", "-Command", ps_script }, { timeout_ms = 120000 }, function(res, next_cx)
+	local options = { env = { TERN_PROJECT_FOLDER = focused_cwd(cx) }, timeout_ms = 120000 }
+	local started, err = pcall(tern.process.run, { "pwsh", "-NoProfile", "-STA", "-Command", ps_script }, options, function(res, next_cx)
 		picking_folder = false
 		if not next_cx then return end
 		local picked = (res.stdout or ""):match("TERN_PICKED_START:(.-):TERN_PICKED_END") or ""
 		if res.status ~= 0 then
 			next_cx:toast("error", "Folder picker failed", res.stderr or "Use manual path entry")
 		elseif picked ~= "" then
-			add_project(next_cx, picked)
-			refresh_omp(next_cx)
-			sync_sidebar(next_cx)
+			register_folder(next_cx, picked)
 		end
 	end)
+	if not started then
+		picking_folder = false
+		cx:toast("error", "Folder picker failed", tostring(err))
+	end
 end
 
 local function open_add_picker(cx: WindowCx, preferred_dir: string?)
@@ -747,27 +812,25 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 
 	local items: { PickItem } = {}
 	if tern.runtime.os == "windows" then
-		table.insert(items, { label = "Browse on Windows host…", id = "__browse__" })
+		table.insert(items, { label = "Browse on Windows host…", icon = "folder", id = "browse" })
 	end
 
 	local cur_dir = if preferred_dir and preferred_dir ~= "" then preferred_dir else focused_cwd(cx)
 	local cur_key = norm_path(cur_dir)
 	if cur_key ~= "" and not existing_keys[cur_key] then
 		table.insert(items, {
-			label = "📌 添加当前目录：" .. base_name(cur_dir),
-			detail = cur_dir,
-			id = "__cwd__:" .. cur_dir,
+			label = "添加当前目录：" .. base_name(cur_dir),
+			detail = cur_dir, icon = "folder-plus", cwd = cur_dir,
 		})
 	end
 
-	local candidates: { { cwd: string, key: string, count: number, latest: number } } = {}
+	local candidates: { { cwd: string, count: number, latest: number } } = {}
 	for k, list in omp_by_cwd do
 		if not existing_keys[k] and k ~= cur_key and type(list) == "table" and #list > 0 then
 			local first = list[1]
 			if type(first.cwd) == "string" and first.cwd ~= "" then
 				table.insert(candidates, {
 					cwd = first.cwd,
-					key = k,
 					count = #list,
 					latest = tonumber(first.updatedAt) or 0,
 				})
@@ -777,41 +840,23 @@ local function open_add_picker(cx: WindowCx, preferred_dir: string?)
 	table.sort(candidates, function(a, b) return a.latest > b.latest end)
 	for _, c in candidates do
 		table.insert(items, {
-			label = "🕒 " .. base_name(c.cwd) .. "  (" .. tostring(c.count) .. " 个 omp 会话)",
-			detail = c.cwd,
-			id = "__dir__:" .. c.cwd,
+			label = base_name(c.cwd) .. "  (" .. tostring(c.count) .. " 个 OMP 会话)",
+			detail = c.cwd, icon = "history", cwd = c.cwd,
 		})
 	end
 
-	table.insert(items, { label = "⌨️ 手动输入路径…", detail = "输入任意本地目录路径", id = "__manual__" })
+	table.insert(items, { label = "手动输入路径…", detail = "输入本地或远程项目目录路径", icon = "pen", id = "manual" })
 
 	cx:pick({ items = items, placeholder = "添加项目文件夹…" }):next(function(choice, _err, next_cx)
 		if not choice or not next_cx then return end
-		local cid = tostring(choice.id or "")
-		if cid == "__browse__" then
+		if choice.id == "browse" then
 			browse_folder(next_cx)
-		elseif cid == "__manual__" then
+		elseif choice.id == "manual" then
 			next_cx:prompt({ value = cur_dir, placeholder = "输入项目目录路径", action = "添加项目" }):next(function(val, _e2, nx2)
-				if val and val ~= "" and nx2 then
-					add_project(nx2, val)
-					refresh_omp(nx2)
-					sync_sidebar(nx2)
-				end
+				if val and nx2 then register_folder(nx2, clean_name(val)) end
 			end)
-		else
-			local dir = cid:match("^__cwd__:(.+)$")
-			if dir then
-				add_project(next_cx, dir)
-				refresh_omp(next_cx)
-				sync_sidebar(next_cx)
-				return
-			end
-			dir = cid:match("^__dir__:(.+)$")
-			if dir then
-				add_project(next_cx, dir)
-				refresh_omp(next_cx)
-				sync_sidebar(next_cx)
-			end
+		elseif choice.cwd then
+			register_folder(next_cx, choice.cwd)
 		end
 	end)
 end
@@ -897,11 +942,13 @@ dispatch = function(ev, cx)
 		local p = find_project_by_id(reg, rest)
 		if p then
 			cx:prompt({ value = p.name, placeholder = "Project name", action = "Rename" }):next(function(new_val, _err, nx2)
-				if new_val and new_val ~= "" and nx2 then
+				if new_val and nx2 then
 					local r2 = load_registry()
 					local p2 = find_project_by_id(r2, p.id)
 					if p2 then
-						p2.name = new_val
+						local name = project_name(nx2, r2, new_val, p2)
+						if not name or name == p2.name then return end
+						p2.name = name
 						save_registry(r2)
 						sync_sidebar(nx2)
 					end
@@ -1050,10 +1097,7 @@ tern.files.button({
 	icon = "folder-plus",
 	run = function(files: FilesInfo, cx: WindowCx)
 		if files.root and files.root ~= "" then
-			add_project(cx, files.root)
-			if not mounted then toggle_sidebar(cx) end
-			refresh_omp(cx)
-			sync_sidebar(cx)
+			register_folder(cx, files.root)
 		else
 			open_add_picker(cx, nil)
 		end
