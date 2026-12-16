@@ -1,0 +1,127 @@
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { desktop } from './desktop.mjs';
+
+function register({ config, project }, ...entries) {
+  const data = join(config, 'plugin-data', 'tern-workspaces');
+  mkdirSync(data, { recursive: true });
+  const projects = entries.map(({ name, folder = name, ...binding }) => {
+    const cwd = project(folder);
+    return { name, cwd, key: cwd.replaceAll('\\', '/').toLowerCase(), id: folder, host: 0, session_name: '', ...binding };
+  });
+  writeFileSync(join(data, 'kv.json'), JSON.stringify({ 'registry:v1': { projects } }));
+}
+
+desktop('a reused session name and stale ID do not grant ownership of another directory', async lab => {
+  register(lab, { name: 'Default', folder: 'Registered', session_name: 'Default', session_id: 4 });
+  const cwd = lab.project('Unrelated');
+  const w = await lab.open({ cwd });
+  await w.visible('New in Default', 'Button');
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Default\]/);
+  await w.click('Default', 'Button');
+  await w.visible(/Rename the project or the conflicting session/);
+  const state = await w.state();
+  assert.deepEqual(state.sessions.map(s => s.name), ['Default']);
+  assert.equal(state.focused.cwd, cwd);
+});
+
+async function rename(w, name) {
+  await w.command('Rename session');
+  await w.ctl('key', 'Ctrl+a');
+  await w.ctl('type', JSON.stringify(name));
+  await w.ctl('key', 'Enter');
+  await w.wait(`session ${name}`, async () => (await w.state()).sessions.some(s => s.current && s.name === name));
+}
+
+desktop('restoring a renamed session in stages preserves the project through another desktop restart', async lab => {
+  register(lab, { name: 'Atlas', session_name: 'Custom', session_id: 99 });
+  const cwd = lab.project('Atlas');
+  const w = await lab.open({ cwd });
+  await w.ctl('locale', 'en-US');
+  await w.visible('Atlas', 'Button');
+  assert.equal((await w.state()).sessions.length, 1);
+  await rename(w, 'Custom');
+  await w.click('Refresh projects', 'Button');
+  await w.visible('Current project: Atlas', 'Button');
+  // A deliberate native rename is not an old auto-created duplicate.
+  await rename(w, 'Atlas-2');
+  await w.wait('the project title after a native rename', async () => (await w.ctl('system')).title.startsWith('[Atlas]'));
+  await w.command('New session');
+  await rename(w, 'Atlas');
+  await w.visible('Atlas', 'Button');
+  assert.doesNotMatch((await w.ctl('system')).title, /\[Atlas\]/);
+  await w.close();
+
+  const restarted = await lab.open({ cwd });
+  await restarted.command('Workspaces: Switch Project');
+  await restarted.click(`Atlas${cwd}`, 'ListBoxOption');
+  await restarted.visible('Current project: Atlas', 'Button');
+  const state = await restarted.state();
+  assert.equal(state.sessions.find(s => s.current).name, 'Atlas-2');
+  assert.equal(state.sessions.length, 2);
+  assert.equal(state.focused.cwd, cwd);
+  assert.match((await restarted.ctl('system')).title, /^\[Atlas\]/);
+});
+
+desktop('legacy bindings recover only the original rooted session, not its suffixed copy', async lab => {
+  const cwd = lab.project('Atlas');
+  const setup = await lab.open({ cwd });
+  await setup.ctl('locale', 'en-US');
+  await rename(setup, 'Atlas');
+  await setup.command('New session');
+  await rename(setup, 'Atlas-2');
+  await setup.close();
+  register(lab, { name: 'Atlas', session_name: 'Atlas-2', session_id: 92 });
+  const w = await lab.open({ cwd });
+  await w.click(/^(Current project: )?Atlas$/, 'Button');
+  await w.visible('Current project: Atlas', 'Button');
+  const state = await w.state();
+  assert.equal(state.sessions.find(s => s.current).name, 'Atlas');
+  assert.deepEqual(state.sessions.map(s => s.name).sort(), ['Atlas', 'Atlas-2']);
+  assert.equal(state.focused.cwd, cwd);
+});
+
+desktop('a stale close menu reports a vanished session; only explicit open rebuilds the session', async lab => {
+  register(lab, { name: 'Atlas' });
+  const cwd = lab.project('Atlas');
+  const w = await lab.open({ cwd: lab.project('Unrelated') });
+  await w.click('Atlas', 'Button');
+  await w.visible('Current project: Atlas', 'Button');
+  await w.click('Current project: Atlas', 'Button', 'right');
+  await w.visible('Close session', 'MenuItem');
+  execFileSync('tern', ['kill', 'session', 'Atlas'], w.options);
+  await w.wait('the surviving session', async () => (await w.state()).sessions.length === 1);
+  await w.click('Close session', 'MenuItem');
+  await w.visible(/Session no longer available/);
+  await w.click('Atlas', 'Button');
+  await w.click('Current project: Atlas', 'Button', 'right');
+  await w.click('Close session', 'MenuItem');
+  await w.wait('the other session', async () => (await w.state()).sessions.length === 1);
+  await w.click('Refresh projects', 'Button');
+  assert.deepEqual((await w.state()).sessions.map(s => s.name), ['Default']);
+  await w.click('Atlas', 'Button');
+  await w.visible('Current project: Atlas', 'Button');
+  const rebuilt = await w.state();
+  assert.equal(rebuilt.focused.cwd, cwd);
+  assert.deepEqual(rebuilt.sessions.map(s => s.name).sort(), ['Atlas', 'Default']);
+  await w.click('Current project: Atlas', 'Button');
+  const reused = await w.state();
+  assert.equal(reused.focused.id, rebuilt.focused.id);
+  assert.deepEqual(reused.sessions, rebuilt.sessions);
+});
+
+desktop('a legacy missing binding survives native rename followed immediately by a restart', async lab => {
+  register(lab, { name: 'Default' });
+  const cwd = lab.project('Default');
+  const w = await lab.open({ cwd });
+  await w.ctl('locale', 'en-US');
+  await w.visible('Current project: Default', 'Button');
+  await rename(w, 'Custom');
+  await w.close();
+  const restarted = await lab.open({ cwd });
+  await restarted.click(/^(Current project: )?Default$/, 'Button');
+  await restarted.visible('Current project: Default', 'Button');
+  assert.deepEqual((await restarted.state()).sessions.map(s => s.name), ['Custom']);
+});

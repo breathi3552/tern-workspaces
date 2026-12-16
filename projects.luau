@@ -18,14 +18,15 @@ local function menu(ui, items, anchor)
 	end
 end
 
-local function new_items(id)
+local function new_items(project)
+	local prefix = "launch=" .. project.launch_target .. ":"
 	local items = {
-		{ id = "new-agent=" .. id, label = "Agent" },
-		{ id = "new-term=" .. id, label = "Terminal" },
+		{ id = prefix .. "Agent", label = "Agent" },
+		{ id = prefix .. "Terminal", label = "Terminal" },
 		"-",
 	}
 	for _, label in { "Browser", "Note", "Database", "Notebook", "Board", "Canvas", "Task Manager", "Screen", "Git" } do
-		table.insert(items, { id = "new-blk=" .. id .. ":" .. label, label = label })
+		table.insert(items, { id = prefix .. label, label = label })
 	end
 	return items
 end
@@ -36,12 +37,12 @@ local function project_menu(project)
 		{ id = "open=" .. id, label = project.live and "Switch" or "Open" },
 		{ id = "rename=" .. id, label = "Rename" },
 	}
-	if project.can_close then
-		table.insert(items, { id = "close-sess=" .. id, label = "Close session" })
+	if project.close_target then
+		table.insert(items, { id = "close-sess=" .. project.close_target, label = "Close session", destructive = true })
 	end
 	table.insert(items, { id = "del-proj=" .. id, label = "Remove", destructive = true })
 	table.insert(items, "-")
-	for _, item in new_items(id) do table.insert(items, item) end
+	for _, item in new_items(project) do table.insert(items, item) end
 	return items
 end
 
@@ -80,9 +81,10 @@ end
 local function history_row(ui, group, project, session)
 	local id = session.id
 	local resume = "resume-omp=" .. project.id .. ":" .. id
+	local label = session.title .. " · " .. id
 	local button = kit.el(group, "history-" .. id, "button", {
 		class = session.pinned and "leaf pinned" or "leaf history",
-		title = session.title .. " · " .. id, ["aria-label"] = session.title,
+		title = label, ["aria-label"] = session.duplicate and label or session.title,
 		on = {
 			click = action(ui, resume),
 			contextmenu = menu(ui, function()
@@ -98,7 +100,8 @@ local function history_row(ui, group, project, session)
 	})
 	kit.el(button, "icon", "span", { icon = session.pinned and "pin" or "history" })
 	kit.el(button, "title", "span", { class = "label", text = session.title })
-	kit.el(button, "time", "span", { class = "detail", text = session.when })
+	local detail = if session.duplicate then id:sub(-8) else session.when
+	kit.el(button, "time", "span", { class = "detail", text = detail })
 end
 
 local function project_row(ui, rows, project)
@@ -124,7 +127,7 @@ local function project_row(ui, rows, project)
 			end
 		end
 	end
-	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project.id) end))
+	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project) end))
 	if not project.expanded then return end
 	for _, pane in project.panes do pane_row(ui, group, project, pane) end
 	local history = project.history

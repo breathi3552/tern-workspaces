@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { waitForOmp } from './omp.mjs';
 
 const exec = promisify(execFile);
 const plugin = resolve(import.meta.dirname, '../..');
@@ -160,6 +161,7 @@ export function desktop(name, run) {
       try {
         if (launched) await exec('tern', ['daemon', 'stop', '--socket', env.TERN_DAEMON_SOCKET], options);
       } finally {
+        waitForOmp(home);
         rmSync(root, { recursive: true, force: true, maxRetries: 5 });
       }
     }
