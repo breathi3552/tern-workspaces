@@ -816,6 +816,8 @@ local function ensure_project_session(cx: WindowCx, proj: Project): ManagedSessi
 		stored.session_id, stored.host, stored.session_name = created.id, created.host, created.name
 		stored.explicit_binding = true
 		save_registry(reg)
+		-- Launchers validate their original selection against the resulting session.
+		proj.session_id, proj.host, proj.session_name = created.id, created.host, created.name
 		startup_ids[stored.id] = nil
 		witnessed[stored.id] = created
 	end
