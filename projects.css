@@ -20,6 +20,12 @@
 }
 .workspace-tree .head { display: flex; align-items: center; padding-left: 8px; margin-bottom: 6px; }
 .workspace-tree .name { font-weight: 600; flex: 1; min-width: 0; }
+.workspace-tree .filter { display: flex; align-items: center; margin: 0 0 6px 4px; }
+.workspace-tree .filter input {
+	flex: 1; min-width: 0; padding: 6px 8px; border: none; border-radius: 5px;
+	background: var(--bg-3); color: inherit; font: inherit;
+}
+.workspace-tree .filter input:focus { outline: 1px solid var(--accent); }
 .workspace-tree .rows { overflow-y: auto; min-height: 0; flex: 1; }
 .workspace-tree button {
 	background: transparent; border: none; border-radius: 5px; color: inherit;

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { dirname, join, normalize } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { desktop } from './desktop.mjs';
 import { isolateOmp } from './omp.mjs';
 
@@ -118,6 +120,100 @@ desktop('both project menus target Atlas while unbound splits follow the shell',
   assert.equal(reopened.focused.cwd, lab.project('Atlas'));
   assert.equal(reopened.sessions.length, 2);
   assert.deepEqual(reopened.tabs.filter(t => t.active).map(t => t.panes), [1]);
+});
+
+// Observe real shell starts, including a shell closed before the next ctl state.
+function observeSpawns(lab) {
+  const dir = join(lab.config, 'plugins', 'launch-observer');
+  const path = join(lab.root, 'shell-starts');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'plugin.toml'), `schema = 1
+id = "launch-observer"
+name = "Launch observer"
+version = "1.0.0"
+host = "host.luau"
+`);
+  writeFileSync(join(dir, 'host.luau'), `local count = 0
+tern.on("spawn", function(spec)
+  count += 1
+  tern.fs.write(${JSON.stringify(path)}, tostring(count))
+  return spec
+end)
+`);
+  return () => Number(readFileSync(path, 'utf8'));
+}
+
+desktop('an empty Atlas opens only the requested notebook without starting another shell', async lab => {
+  const spawns = observeSpawns(lab);
+  const w = await atlas(lab);
+  await w.ctl('session', 'close');
+  await w.wait('an empty session', async () => !(await w.state()).tabs.length);
+  await w.click('New in Atlas', 'Button');
+  await w.click('Notebook', 'MenuItem');
+  const state = await w.wait('a ready notebook', async () => {
+    const s = await w.state();
+    return s.notebook_blocks[0]?.phase === 'ready' && s;
+  });
+  assert.equal(dirname(state.notebook_blocks[0].path), lab.project('Atlas'));
+  assert.deepEqual(state.tabs.map(t => t.panes), [1]);
+  assert.equal(spawns(), 1);
+});
+
+desktop('both Atlas menus open the Atlas repository and files after cd to Beacon', async lab => {
+  const spawns = observeSpawns(lab);
+  const atlasRoot = lab.project('Atlas');
+  const beaconRoot = lab.project('Beacon');
+  for (const cwd of [atlasRoot, beaconRoot]) {
+    execFileSync('git', ['init', '--quiet'], { cwd, env: lab.env, windowsHide: true });
+  }
+  const w = await atlas(lab);
+  const shell = (await w.state()).focused.id;
+  async function enterBeacon() {
+    await w.wait('the shell prompt', async () => (await w.state()).focused?.prompt);
+    await w.ctl('type', '"cd ../Beacon"');
+    await w.ctl('key', 'Enter');
+    await w.wait('the shell in Beacon', async () => (await w.state()).focused?.cwd === beaconRoot);
+  }
+  await enterBeacon();
+  await w.command('New session');
+  await enterBeacon();
+  await w.click('Add project', 'Button');
+  await w.click(/添加当前目录.*Beacon/);
+  await w.visible('Current project: Beacon', 'Button');
+  const beaconShell = (await w.state()).focused.id;
+
+  for (const menu of ['right', '+']) {
+    for (const kind of ['Git', 'Notebook', 'Board', 'Terminal']) {
+      const before = spawns();
+      if (menu === 'right') await w.click('Atlas', 'Button', 'right');
+      else await w.click('New in Atlas', 'Button');
+      await w.click(kind, 'MenuItem');
+      await w.visible('Current project: Atlas', 'Button');
+      const state = await w.wait(`${menu} opens ${kind}`, async () => {
+        const s = await w.state();
+        const id = s.focused?.id;
+        if (kind === 'Git') return s.git_blocks.blocks.find(b => b.id === id)?.repo.ready && s;
+        if (kind === 'Notebook') return s.notebook_blocks.find(b => b.id === id)?.phase === 'ready' && s;
+        if (kind === 'Board') return s.board_blocks.find(b => b.id === id)?.phase === 'ready' && s;
+        return id !== shell && id !== beaconShell && s.focused?.prompt && s;
+      });
+      assert.deepEqual(state.tabs.map(t => t.panes).sort(), [1, 2]);
+      const focused = b => b.id === state.focused.id;
+      if (kind === 'Git') assert.equal(normalize(state.git_blocks.blocks.find(focused).repo.path), atlasRoot);
+      if (kind === 'Notebook') assert.equal(dirname(state.notebook_blocks.find(focused).path), atlasRoot);
+      if (kind === 'Board') assert.equal(normalize(state.board_blocks.find(focused).path), join(atlasRoot, 'TODO.md'));
+      if (kind === 'Terminal') assert.equal(state.focused.cwd, atlasRoot);
+      await w.command('Close block');
+      await w.wait('the original shell in Beacon', async () => {
+        const s = await w.state();
+        return s.focused?.id === shell && s.focused.cwd === beaconRoot;
+      });
+      await w.click('Beacon', 'Button');
+      await w.visible('Current project: Beacon', 'Button');
+      assert.equal((await w.state()).focused.id, beaconShell);
+      assert.equal(spawns() - before, kind === 'Terminal' ? 1 : 0);
+    }
+  }
 });
 
 desktop('the Agent menu and New agent block start isolated OMP in the project root', async lab => {

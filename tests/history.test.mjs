@@ -48,7 +48,8 @@ test('partial scan reports unreadable metadata without dropping good sessions', 
   const { add, run } = fixture(t);
   add('ok');
   writeFileSync(add('broken'), '{invalid');
+  writeFileSync(add('borrowed-id'), JSON.stringify({ type: 'session', cwd: '/app' }) + '\n');
   const result = run('scan-omp.mjs');
-  assert.equal(result.skipped, 1);
-  assert.equal(result.byCwd['/app'][0].id, 'ok');
+  assert.equal(result.skipped, 2);
+  assert.deepEqual(result.byCwd['/app'].map(record => record.id), ['ok']);
 });

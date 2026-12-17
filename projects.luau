@@ -76,8 +76,8 @@ end
 
 local function history_row(ui, group, project, session)
 	local id = session.id
-	local resume = "resume-omp=" .. project.id .. ":" .. id
 	local target = project.id .. ":" .. id .. ":" .. session.revision
+	local resume = "resume-omp=" .. target
 	local label = session.title .. " · " .. id
 	local button = kit.el(group, "history-" .. id, "button", {
 		class = session.pinned and "leaf pinned" or "leaf history",
@@ -147,23 +147,72 @@ local function project_row(ui, rows, project, launches)
 	end
 end
 
-local function render(ui, model)
+local filter, unfiltered_top = nil, 0
+
+local function remember_scroll(ui, ev)
+	if not filter or filter == "" then unfiltered_top = ev.scrollTop end
+	ui.send("projects", "scroll", tostring(ev.scrollTop))
+end
+
+local function render(ui, model, top, focus_filter)
+	local field, rows
+	local function change_filter(value)
+		filter = value
+		ui.send("projects", "filter", value or "")
+		render(ui, model, if value and value ~= "" then 0 else unfiltered_top)
+	end
 	view.render(ui, "", nil, function(root)
 		local panel = kit.el(root, "projects", "div", { class = "workspace-tree" })
 		local head = kit.el(panel, "header", "div", { class = "head" })
 		kit.el(head, "title", "span", { class = "name", text = "Projects" })
+		if #model.projects > 0 then
+			tool(head, "search", "Filter projects", "search", function()
+				if filter == nil then filter = "" end
+				render(ui, model, nil, true)
+			end)
+		end
 		tool(head, "refresh", "Refresh projects", "refresh", action(ui, "refresh-all"))
 		tool(head, "add", "Add project", "folder-plus", action(ui, "add-project"))
 		tool(head, "hide", "Hide Projects", "x", action(ui, "hide-sidebar"))
-		local rows = kit.el(panel, "rows", "div", { class = "rows" })
+		if filter ~= nil then
+			local bar = kit.el(panel, "filter", "div", { class = "filter" })
+			field = kit.el(bar, "query", "input", {
+				type = "text", value = filter, placeholder = "Filter by name or path", ["aria-label"] = "Filter projects",
+				on = {
+					input = function(_, ev) change_filter(ev.value) end,
+					keydown = function(_, ev) if ev.value == "Escape" then change_filter(nil) end end,
+				},
+			})
+			tool(bar, "clear", "Clear filter", "x", function() change_filter(nil) end)
+		end
+		rows = kit.el(panel, "rows", "div", { class = "rows", on = { scroll = remember_scroll } })
 		if #model.projects == 0 then
 			kit.el(rows, "empty", "div", { class = "empty", text = "No projects yet" })
 			kit.el(rows, "add", "button", {
 				class = "add", text = "Add a project folder", on = { click = action(ui, "add-project") },
 			})
 		end
-		for _, project in model.projects do project_row(ui, rows, project, model.launches) end
+		local query = filter and filter:lower() or ""
+		local matched = false
+		for _, project in model.projects do
+			if query == "" or project.name:lower():find(query, 1, true) or project.cwd:lower():find(query, 1, true) then
+				project_row(ui, rows, project, model.launches)
+				matched = true
+			end
+		end
+		if not matched and #model.projects > 0 then
+			kit.el(rows, "empty", "div", { class = "empty", text = "No matching projects" })
+		end
 	end)
+	if top then ui.scroll(rows.key, 0, top) end
+	if focus_filter then ui.focus(field.key) end
+end
+
+local function mount(ui, model)
+	local viewport = model.viewport
+	unfiltered_top = viewport.top
+	if viewport.filter ~= "" then filter = viewport.filter end
+	render(ui, model, if filter then viewport.filtered_top else unfiltered_top)
 end
 
 local function event(ui, ev)
@@ -174,4 +223,4 @@ local function event(ui, ev)
 	end
 end
 
-return { mount = render, update = render, event = event }
+return { mount = mount, update = render, event = event }

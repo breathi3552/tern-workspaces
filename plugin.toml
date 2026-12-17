@@ -9,3 +9,12 @@ styles = ["projects.css"]
 
 [ui.projects]
 entry = "projects.luau"
+
+[ui.launch]
+entry = "launch.luau"
+
+[[blocks]]
+id = "launch"
+title = "Project launch context"
+palette = false
+ui = "launch"

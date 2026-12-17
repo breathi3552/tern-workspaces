@@ -46,8 +46,8 @@ async function renameTab(w, title) {
   await w.wait(title, async () => (await w.state()).tabs.some(t => t.title === title && t.active));
 }
 
-async function previousWindow(lab) {
-  const w = await lab.open({ cwd: lab.project('Atlas') });
+async function previousWindow(lab, ownDaemon = false) {
+  const w = await lab.open({ cwd: lab.project('Atlas'), ownDaemon });
   await w.ctl('locale', 'en-US');
   await w.wait('the previous Projects split', async () => (await w.state()).panes.length === 2);
   await w.command('Project Spaces: Add Project');
@@ -136,25 +136,39 @@ desktop('a live upgrade preserves names, pins, widgets and unrelated Projects co
 desktop('a cold upgrade reclaims the old Projects split when the daemon restores work', async lab => {
   installNotes(lab);
   const upgrade = installLegacy(lab);
-  const old = await previousWindow(lab);
-  await renameTab(old, 'Last shift');
+  const cwd = lab.project('Atlas');
+  const pin = transcript(lab, cwd, 'Older topic', 'First transcript');
+  utimesSync(pin.path, 1, 1);
+  transcript(lab, cwd, 'Latest topic', 'Recent transcript');
+  const old = await previousWindow(lab, true);
   const primary = (await old.state()).focused.id;
+  await old.click(/^Older topic /, 'ListBoxOption', 'right');
+  await old.click('Pin', 'MenuItem');
+  await old.click('Collapse', 'Button');
+  await old.visible('Expand', 'Button');
+  await old.ctl('widgets', 'set', 'clock', 'tern-workspaces/project', 'cpu@ring');
+  await old.visible('Atlas', 'Button'); // The old Projects widget, not the project list item.
+  await renameTab(old, 'Last shift');
   await old.command('Split Right');
   await old.wait('the legacy view and two shells', async () => (await old.state()).panes.length === 3);
   const secondary = (await old.state()).focused.id;
   await old.command('Open planning notes');
   await old.visible('Planning notes');
   const before = await old.state();
-  await old.close();
-  upgrade();
-  const w = await lab.open();
+  const w = await lab.restart(old, upgrade);
+  await w.click('Expand Atlas', 'Button');
   await w.visible('Current project: Atlas', 'Button');
+  assert.ok((await w.visible('Older topic', 'Button')).y < (await w.visible('Latest topic', 'Button')).y);
   await w.click(/Terminal.*Last shift/, 'Button');
   await w.visible('Planning notes');
   await w.wait('the original shells and same-title Canvas', async () =>
     (await w.state()).tabs.some(t => t.title === 'Last shift' && t.active && t.panes === 3));
   const after = await w.state();
   assert.deepEqual(after.panes.map(p => p.id).sort(), [primary, secondary, before.focused.id].sort());
+  assert.equal(after.focused.cwd, cwd);
+  assert.equal(after.tabs.length, before.tabs.length);
+  assert.deepEqual(after.widgets.ids, before.widgets.ids);
+  assert.ok(!(await w.nodes()).some(n => n.role === 'Button' && n.name === 'Atlas'));
   assert.deepEqual(after.sessions.map(s => s.name), before.sessions.map(s => s.name));
 });
 

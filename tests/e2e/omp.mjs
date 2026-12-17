@@ -6,10 +6,12 @@ import { basename, join } from 'node:path';
 // Tern starts programs with the Windows login environment, not the window's.
 // Apply the same sandbox to their environment without changing the executable,
 // arguments, working directory or Tern's integration with the real OMP process.
-export function isolateOmp({ config, env, home, root }) {
+export function isolateOmp({ config, env, home, root }, { separateIndex = false } = {}) {
+  const agentDir = join(home, '.omp', 'agent');
   const vars = {
     HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
-    TEMP: root, TMP: root, PI_CODING_AGENT_DIR: join(home, '.omp', 'agent'),
+    HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2), NODE_OPTIONS: '',
+    TEMP: root, TMP: root, PI_CODING_AGENT_DIR: separateIndex ? join(home, '.omp', 'other agent') : agentDir,
     OMP_DAEMON_DIR: join(home, '.omp', 'run', 'daemon'), OMP_DAEMON_IDLE_GRACE_MS: '1000',
     OMP_DAEMON_RESUME_LEASE_GRACE_MS: '100',
     OMP_PROFILE: '', PI_SKIP_VERSION_CHECK: '1',
@@ -18,6 +20,7 @@ export function isolateOmp({ config, env, home, root }) {
   for (const name of Object.keys(process.env)) {
     if (/key|secret|token|credentials|^auth_|^omp_auth/i.test(name)) vars[name] = '';
   }
+  mkdirSync(vars.PI_CODING_AGENT_DIR, { recursive: true });
   writeFileSync(join(vars.PI_CODING_AGENT_DIR, 'config.yml'), `startup:
   checkUpdate: false
 models:
@@ -43,7 +46,8 @@ tern.on("spawn", function(spec)
 end)
 tern.fs.write(tern.plugin.dir .. "/ready", "")
 `);
-  env.PI_CODING_AGENT_DIR = vars.PI_CODING_AGENT_DIR;
+  env.PI_CODING_AGENT_DIR = agentDir;
+  env.NODE_OPTIONS = '';
   return join(dir, 'ready');
 }
 

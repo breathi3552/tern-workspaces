@@ -6,7 +6,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { HEAD_BYTES, readRecord } from './omp-record.mjs';
 
-const HOME = os.homedir();
+const AGENT_DIR = path.join(os.homedir(), '.omp', 'agent');
 const IS_WIN = process.platform === "win32";
 const MAX_FILES_PER_DIR = 120;
 // Scan backwards without decoding large message bodies or splitting UTF-8 characters.
@@ -40,10 +40,13 @@ function latestTitle(fd, end) {
 }
 let cacheDir = null;
 const pinned = new Set();
+const openFiles = new Set();
 for (const arg of process.argv.slice(2)) {
   if (arg.startsWith("--cache-dir=")) {
     const dir = arg.slice("--cache-dir=".length);
     if (dir) cacheDir = dir;
+  } else if (arg.startsWith('--open=')) {
+    openFiles.add(arg.slice('--open='.length));
   } else if (!arg.startsWith("--")) {
     pinned.add(arg);
   }
@@ -162,8 +165,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
     }
 
     if (!normPath(cwd)) { skipped++; return null; }
-    if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");
-    // Only offer identities the OMP launcher can safely pass as one argument.
+    // IDs are also used in project-tree actions and pin lookups.
     if (typeof id !== 'string' || !/^\w[\w-]*$/.test(id)) { skipped++; return null; }
     if (requirePinned && !pinned.has(id)) return null;
 
@@ -172,7 +174,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
     if (!title) title = id.slice(0, 8);
     if (title.length > 72) title = title.slice(0, 71) + "…";
 
-    return { id, file: filePath.replace(/\\/g, "/"), cwd, title, revision, updatedAt: stat.mtimeMs || timestamp };
+    return { id, file: filePath, cwd, title, revision, updatedAt: stat.mtimeMs || timestamp };
   } catch {
     skipped++;
     return null;
@@ -185,7 +187,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
 
 let skipped = 0;
 function scan() {
-  const rootDir = path.join(HOME, ".omp", "agent", "sessions");
+  const rootDir = path.join(AGENT_DIR, 'sessions');
   const byCwd = Object.create(null);
   const missing = new Set(pinned);
   const overflow = [];
@@ -266,5 +268,30 @@ function scan() {
   return byCwd;
 }
 
+// OMP's terminal links contain the cwd and current transcript on separate
+// lines. These are change notifications only; Tern owns live identity.
+function terminalLinks() {
+  const links = Object.create(null);
+  if (!openFiles.size) return links;
+  const folder = path.join(AGENT_DIR, 'terminal-sessions');
+  let entries;
+  try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch { return links; } // OMP does not write links for every terminal.
+  const bytes = Buffer.allocUnsafe(16384);
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const file = path.join(folder, entry.name);
+    let fd;
+    try {
+      fd = fs.openSync(file, 'r');
+      const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+      const target = bytes.toString('utf8', 0, count).split(/\r?\n/, 2)[1];
+      if (target && openFiles.has(normPath(target))) links[file] = target;
+    } catch { /* a terminal may have closed */ }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  return links;
+}
+
 const byCwd = scan();
-process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped }));
+process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped, links: terminalLinks() }));

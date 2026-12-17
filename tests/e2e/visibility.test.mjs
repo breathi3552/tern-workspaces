@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { desktop } from './desktop.mjs';
 import { transcript } from './omp.mjs';
 
@@ -34,6 +36,68 @@ async function cycle(w, toggle) {
   await w.click('Hide Projects', 'Button');
   await native(w);
 }
+
+async function longList(lab) {
+  const data = join(lab.config, 'plugin-data', 'tern-workspaces');
+  mkdirSync(data, { recursive: true });
+  const entries = Array.from({ length: 30 }, (_, i) => {
+    const id = `item-${i + 1}`;
+    const cwd = lab.project(id);
+    return {
+      id, cwd, key: cwd.replaceAll('\\', '/').toLowerCase(), name: `Repo [${i + 1}]`,
+      session_name: '', host: 0, expanded: false,
+    };
+  });
+  writeFileSync(join(data, 'kv.json'), JSON.stringify({ 'registry:v1': { projects: entries } }));
+  const w = await lab.open();
+  await w.ctl('locale', 'en-US');
+  await w.ctl('resize', 800, 440);
+  const row = await w.visible('Repo [3]', 'Button');
+  await w.ctl('move', row.x, row.y);
+  await w.ctl('wheel', 0, 500);
+  const anchor = await w.visible('Repo [18]', 'Button');
+  return { w, anchor };
+}
+
+desktop('reopening Projects restores the visible part of a long list', async lab => {
+  const { w, anchor } = await longList(lab);
+  await w.click('Hide Projects', 'Button');
+  await native(w);
+  await w.command('Toggle Projects View');
+  await projects(w);
+  assert.equal((await w.visible(anchor.name, 'Button')).y, anchor.y);
+});
+
+desktop('filtering Projects preserves row actions, folds and the unfiltered position', async lab => {
+  const { w, anchor } = await longList(lab);
+  await w.click('Filter projects', 'Button');
+  await w.ctl('type', JSON.stringify('repo [28]'));
+  await w.visible('Expand Repo [28]', 'Button');
+  const names = async () => (await w.nodes()).filter(n => n.name.startsWith('New in ')).map(n => n.name);
+  assert.deepEqual(await names(), ['New in Repo [28]']);
+  await w.click('Expand Repo [28]', 'Button');
+  await w.visible('Use + to start work');
+  await w.click('Hide Projects', 'Button');
+  await native(w);
+  await w.command('Toggle Projects View');
+  await w.visible('Collapse Repo [28]', 'Button');
+  assert.deepEqual(await names(), ['New in Repo [28]']);
+  await w.click('Filter projects', 'TextInput');
+  await w.ctl('type', JSON.stringify('missing'));
+  await w.visible('No matching projects');
+  await w.click('Clear filter', 'Button');
+  assert.equal((await w.visible(anchor.name, 'Button')).y, anchor.y);
+  await w.ctl('move', anchor.x, anchor.y);
+  await w.ctl('wheel', 0, 1000);
+  await w.visible('Collapse Repo [28]', 'Button');
+  await w.visible('Expand Repo [29]', 'Button');
+  await w.click('Filter projects', 'Button');
+  await w.ctl('type', JSON.stringify('item-18'));
+  await w.visible('Expand Repo [18]', 'Button');
+  assert.deepEqual(await names(), ['New in Repo [18]']);
+  await w.ctl('key', 'Escape');
+  await w.visible('Collapse Repo [28]', 'Button');
+});
 
 desktop('the palette reveals Projects from top tabs only on request', async lab => {
   const w = await lab.open({ settings: { tabs: 'Horizontal' } });

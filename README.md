@@ -6,22 +6,22 @@ Projects uses Tern's window sidebar to switch between project folders and their 
 
 - **Persistent Workspaces**: Projects reconnect to restored Tern sessions after restart. Opening a dormant project recreates its session only when the name is free. A conflicting session stays untouched; rename the project or the session to resolve the conflict.
 - **Unique Project Names**: Adding or renaming a project ignores surrounding whitespace and letter case when checking for duplicates. To add another folder with the same name, rename the existing project first. Older duplicate names are disambiguated without removing folders or closing sessions.
-- **Unified Tree View**: Expandable projects showing live tabs (status badges, elapsed time, and block types) alongside local `omp` session history.
-- **Quick Row Actions**: Click a project to switch/open its session; use right-side `+` menu to launch Agent, Terminal, or any Tern native block (Browser, Note, Database, Notebook, Board, Canvas, Task Manager, Screen, Git) directly in that project.
-- **Root-Locked Commands**: Overrides `new_tab`, `new_shell_block`, `new_agent_block`, `split_right`, and `split_down` so new panes always start in the project root.
+- **Unified Tree View**: Expand projects to see live tabs (status badges, elapsed time, and block types) alongside local `omp` session history. Select **Filter projects** to search by name or path. Press `Esc` or select **Clear filter** to return to your previous position. Each window keeps its filter and scroll position when you hide and reopen Projects.
+- **Quick Row Actions**: Click a project to open or switch to its session. Use its `+` menu or right-click the project to launch Agent, Terminal, Browser, Note, Database, Notebook, Board, Canvas, Task Manager, Screen, or Git. Git, Notebook, and Board use the project root even if the shell has changed directories.
+- **Root-Locked Commands**: In a project's session, `new_tab`, `new_shell_block`, `new_agent_block`, `split_right`, and `split_down` start new panes in the project root.
 - **OMP History Management**: Pin, rename, delete, or one-click resume `omp` sessions (`omp --resume <id>`) directly from the sidebar.
 
 ## Installation
 
-```sh
-tern plugin install github.com/breathi3552/tern-workspaces
-```
-
-For local development:
+Until the global sidebar is merged, `tern plugin install github.com/breathi3552/tern-workspaces` installs the older version from `main`. To try the sidebar, check out `integration/global-sidebar` and link the plugin from the repository root:
 
 ```sh
-tern plugin link /path/to/tern-workspaces
+git clone --branch integration/global-sidebar https://github.com/breathi3552/tern-workspaces.git
+cd tern-workspaces
+tern plugin link .
 ```
+
+If you already have that branch checked out, run only `tern plugin link .` from the directory containing `plugin.toml`. Tern loads the plugin in place, so keep the checkout on that branch.
 
 OMP history requires Node.js on the host. The Windows native folder dialog uses `pwsh`; when connected remotely, use manual path entry instead.
 

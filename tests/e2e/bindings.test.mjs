@@ -35,6 +35,41 @@ async function enter(w, cwd) {
   await w.click('Refresh projects', 'Button');
 }
 
+async function restoreNested(lab, cold) {
+  const cwd = lab.project('Atlas');
+  const nested = lab.project('Atlas/nested');
+  const setup = await lab.open({ cwd, ownDaemon: cold });
+  await setup.ctl('locale', 'en-US');
+  await setup.click('Add project', 'Button');
+  await setup.click(/添加当前目录.*Atlas/);
+  await setup.visible('Current project: Atlas', 'Button');
+  await enter(setup, nested);
+  const before = await setup.state();
+  const w = cold ? await lab.restart(setup) : setup;
+  if (cold) await w.ctl('locale', 'en-US');
+  else await w.command('Reload plugins');
+  await w.wait('the original shell in nested', async () => (await w.state()).focused?.cwd === nested);
+  await w.visible('Current project: Atlas', 'Button');
+  await w.visible(/nested.*Terminal.*Focused/, 'Button');
+  const restored = await w.state();
+  assert.deepEqual(restored.sessions, before.sessions);
+  assert.equal(restored.focused.id, before.focused.id);
+  assert.equal(restored.focused.cwd, nested);
+  assert.match((await w.ctl('system')).title, /^\[Atlas\]/);
+
+  await w.command('Split right');
+  await w.wait('a second shell at the project root', async () => (await w.state()).focused?.cwd === cwd);
+  const split = await w.state();
+  assert.deepEqual(split.tabs.map(t => t.panes), [2]);
+  assert.notEqual(split.focused.id, before.focused.id);
+  assert.ok(split.panes.some(p => p.id === before.focused.id));
+}
+
+desktop('reloading after cd keeps the same active terminal and roots the next split in the project',
+  lab => restoreNested(lab, false));
+desktop('a daemon restart after cd keeps the same active terminal and roots the next split in the project',
+  lab => restoreNested(lab, true));
+
 desktop('a conflicting restored session stays unrelated after a split changes directory', async lab => {
   register(lab, { name: 'Atlas', session_name: 'Default', session_id: 4 });
   const w = await lab.open({ cwd: lab.project('Elsewhere') });
@@ -51,8 +86,20 @@ desktop('a conflicting restored session stays unrelated after a split changes di
 });
 
 desktop('a recycled session ID cannot regain ownership by changing the first shell directory', async lab => {
-  register(lab, { name: 'Atlas', session_name: 'Default', session_id: 4 });
-  const w = await lab.open({ cwd: lab.project('Elsewhere') });
+  const cwd = lab.project('Atlas/unrelated');
+  const setup = await lab.open({ cwd, ownDaemon: true });
+  const other = await setup.wait('the original named session', async () =>
+    JSON.parse(execFileSync('tern', ['ls', '--json'], setup.options)).sessions[0]);
+  assert.ok(Number.isInteger(other.id));
+  const shell = (await setup.state()).focused.id;
+  const w = await lab.restart(setup, () => {
+    register(lab, { name: 'Atlas', session_name: other.name, session_id: other.id, explicit_binding: true });
+  });
+  await w.wait('the unrelated shell in a subdirectory', async () => {
+    const { focused } = await w.state();
+    return focused?.id === shell && focused.cwd === cwd;
+  });
+  assert.equal(JSON.parse(execFileSync('tern', ['ls', '--json'], w.options)).sessions[0].id, other.id);
   await w.ctl('locale', 'en-US');
   await w.visible('Atlas', 'Button');
   await enter(w, lab.project('Atlas'));
@@ -111,10 +158,10 @@ async function rename(w, name) {
   await w.wait(`session ${name}`, async () => (await w.state()).sessions.some(s => s.current && s.name === name));
 }
 
-desktop('restoring a renamed session in stages preserves the project through another desktop restart', async lab => {
+desktop('restoring a renamed session in stages preserves the project through a daemon restart', async lab => {
   register(lab, { name: 'Atlas', session_name: 'Custom', session_id: 99 });
   const cwd = lab.project('Atlas');
-  const w = await lab.open({ cwd });
+  const w = await lab.open({ cwd, ownDaemon: true });
   await w.ctl('locale', 'en-US');
   await w.visible('Atlas', 'Button');
   assert.equal((await w.state()).sessions.length, 1);
@@ -128,9 +175,7 @@ desktop('restoring a renamed session in stages preserves the project through ano
   await rename(w, 'Atlas');
   await w.visible('Atlas', 'Button');
   assert.doesNotMatch((await w.ctl('system')).title, /\[Atlas\]/);
-  await w.close();
-
-  const restarted = await lab.open({ cwd });
+  const restarted = await lab.restart(w);
   await restarted.command('Workspaces: Switch Project');
   await restarted.click(`Atlas${cwd}`, 'ListBoxOption');
   await restarted.visible('Current project: Atlas', 'Button');

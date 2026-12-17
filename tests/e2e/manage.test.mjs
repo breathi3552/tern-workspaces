@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { desktop } from './desktop.mjs';
-import { transcript } from './omp.mjs';
+import { isolateOmp, transcript } from './omp.mjs';
 
 async function register(lab, cwd) {
   const w = await lab.open({ cwd });
@@ -184,6 +185,123 @@ desktop('delete refuses changed, missing and unwritable targets and permits a fr
   await w.wait('the selected conversation removed', async () =>
     !(await w.nodes()).some(n => n.name === 'Edited') && !existsSync(target.path));
   assert.equal(readFileSync(second.path, 'utf8'), untouched);
+});
+
+desktop('a live OMP switch invalidates pending history edits and resume', async lab => {
+  const ready = isolateOmp(lab);
+  const cwd = lab.project('Atlas');
+  const first = transcript(lab, cwd, 'Starting topic', 'Initial marker');
+  const next = transcript(lab, cwd, 'Next topic', 'Current marker');
+  const w = await register(lab, cwd);
+  await w.wait('isolated OMP', () => existsSync(ready));
+  await w.ctl('locale', 'en-US');
+  await w.click('Starting topic', 'Button');
+  await w.wait('the first conversation', async () =>
+    (await w.nodes()).some(n => n.name === 'Initial marker'), 12000);
+  const pane = String((await w.state()).focused.id);
+  await menu(w, 'Next topic', 'Delete');
+  const confirm = new RegExp(`Delete permanently.*${next.id}`);
+  await w.visible(confirm, 'ListBoxOption');
+  // Another Tern client changes the real Agent while the window shows a modal.
+  const tern = (...args) => execFileSync('tern', args, {
+    cwd: lab.root, env: lab.env, encoding: 'utf8', windowsHide: true, timeout: 5000,
+  });
+  async function switchTo(item) {
+    tern('send', pane, 'text', `/resume ${item.id}`);
+    tern('send', pane, 'keys', 'Enter');
+    await w.wait('the live OMP file to change', () =>
+      JSON.parse(tern('inspect', '--json')).panes.some(p => String(p.pane) === pane && p.omp_session_file === item.path));
+  }
+  await switchTo(next);
+  const before = readFileSync(next.path, 'utf8');
+  await w.click(confirm, 'ListBoxOption');
+  await w.visible('Delete failed');
+  await w.visible(/already open/);
+  assert.equal(readFileSync(next.path, 'utf8'), before);
+  await menu(w, 'Starting topic', 'Rename');
+  await w.visible(/./, 'TextInput');
+  await switchTo(first);
+  const opened = readFileSync(first.path, 'utf8');
+  await submit(w, 'Stale edit');
+  await w.visible('Rename failed');
+  assert.equal(readFileSync(first.path, 'utf8'), opened);
+  await w.click('Next topic', 'Button', 'right');
+  await switchTo(next);
+  await w.click('Pin', 'MenuItem');
+  await w.visible('Pin failed');
+  const registry = join(lab.config, 'plugin-data', 'tern-workspaces', 'kv.json');
+  assert.ok(!JSON.parse(readFileSync(registry, 'utf8'))['registry:v1'].pinned_ids?.includes(next.id));
+  await w.click('Starting topic', 'Button', 'right');
+  await switchTo(first);
+  await w.click('Resume', 'MenuItem');
+  await w.visible('Cannot resume OMP conversation');
+  assert.equal(String((await w.state()).focused.id), pane);
+  await w.visible('Next topic', 'Button');
+});
+
+desktop('a project on another host cannot expose or act on local OMP history at the same path', async lab => {
+  const ready = isolateOmp(lab);
+  const cwd = lab.project('Atlas');
+  const item = transcript(lab, cwd, 'Local only', 'Private transcript');
+  const original = readFileSync(item.path, 'utf8');
+  const data = join(lab.config, 'plugin-data', 'tern-workspaces');
+  mkdirSync(data, { recursive: true });
+  const file = join(data, 'kv.json');
+  const project = { id: 'atlas', name: 'Client', cwd, key: cwd.replaceAll('\\', '/').toLowerCase(), session_name: '' };
+  function host(id) {
+    writeFileSync(file, JSON.stringify({ 'registry:v1': { projects: [{ ...project, host: id }] } }));
+  }
+  host(999);
+  const w = await lab.open({ cwd: lab.project('Other') });
+  await w.wait('isolated OMP', () => existsSync(ready));
+  await w.ctl('locale', 'en-US');
+  const shell = (await w.state()).focused;
+  await w.visible('Client', 'Button');
+  await w.ctl('files', 'show');
+  await w.ctl('files', 'root', JSON.stringify(cwd));
+  await w.ctl('files', 'wait');
+  const header = await w.visible('Atlas', 'Button');
+  await w.ctl('move', header.x, header.y);
+  await w.click('Resume OMP history', 'Button');
+  await w.visible('Add this folder as a project first');
+  assert.ok(!(await w.nodes()).some(n => n.name === 'Local only'));
+  const local = async () => {
+    host(0);
+    await w.click('Refresh projects', 'Button');
+    await w.visible('Local only', 'Button');
+  };
+
+  // The project can change hosts while a native menu, prompt or picker is open.
+  await local();
+  await menu(w, 'Local only', 'Delete');
+  await w.visible(/Delete permanently/, 'ListBoxOption');
+  host(999);
+  await w.click(/Delete permanently/, 'ListBoxOption');
+  await w.visible('Delete failed');
+  assert.equal(readFileSync(item.path, 'utf8'), original);
+  await local();
+  await menu(w, 'Local only', 'Rename');
+  await w.visible(/./, 'TextInput');
+  host(999);
+  await submit(w, 'Wrong host');
+  await w.visible('Rename failed');
+  assert.equal(readFileSync(item.path, 'utf8'), original);
+  await local();
+  await w.click('Local only', 'Button', 'right');
+  host(999);
+  await w.click('Pin', 'MenuItem');
+  await w.visible('Pin failed');
+  assert.ok(!JSON.parse(readFileSync(file, 'utf8'))['registry:v1'].pinned_ids?.includes(item.id));
+  await local();
+  await w.click('Local only', 'Button', 'right');
+  host(999);
+  await w.click('Resume', 'MenuItem');
+  await w.visible('Cannot resume OMP conversation');
+  await w.click('Refresh projects', 'Button');
+  await w.wait('a project without local history', async () =>
+    !(await w.nodes()).some(n => n.name === 'Local only'));
+  await w.visible('Client', 'Button');
+  assert.equal((await w.state()).focused.id, shell.id);
 });
 
 desktop('a pinned conversation stays retryable when its pin cannot be saved', async lab => {
