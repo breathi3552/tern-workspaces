@@ -1,14 +1,14 @@
 // Fast scanner for local omp session transcripts (~/.omp/agent/sessions/*/*.jsonl).
-// Outputs JSON: { byCwd: { [normCwd]: Array<{ id, file, cwd, title, updatedAt }> } }
+// Outputs JSON: { byCwd: { [normCwd]: Array<{ id, file, cwd, title, updatedAt, revision }> } }
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { HEAD_BYTES, readRecord } from './omp-record.mjs';
 
-const HOME = os.homedir();
+const AGENT_DIR = path.join(os.homedir(), '.omp', 'agent');
 const IS_WIN = process.platform === "win32";
 const MAX_FILES_PER_DIR = 120;
-const HEAD_BYTES = 49152;
 // Scan backwards without decoding large message bodies or splitting UTF-8 characters.
 function latestTitle(fd, end) {
   const chunk = Buffer.allocUnsafe(65536);
@@ -40,10 +40,13 @@ function latestTitle(fd, end) {
 }
 let cacheDir = null;
 const pinned = new Set();
+const openFiles = new Set();
 for (const arg of process.argv.slice(2)) {
   if (arg.startsWith("--cache-dir=")) {
     const dir = arg.slice("--cache-dir=".length);
     if (dir) cacheDir = dir;
+  } else if (arg.startsWith('--open=')) {
+    openFiles.add(arg.slice('--open='.length));
   } else if (!arg.startsWith("--")) {
     pinned.add(arg);
   }
@@ -55,12 +58,6 @@ function normPath(p) {
   if (s.length > 1 && s.endsWith("/")) s = s.replace(/\/+$/, "");
   if (IS_WIN) s = s.toLowerCase();
   return s;
-}
-
-function readSlice(fd, start, len) {
-  const buf = Buffer.allocUnsafe(len);
-  const bytesRead = fs.readSync(fd, buf, 0, len, start);
-  return buf.toString("utf8", 0, bytesRead);
 }
 
 function stripTags(text) {
@@ -137,8 +134,8 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
   try {
     fd = fs.openSync(filePath, "r");
     const size = stat.size;
-    const headStr = readSlice(fd, 0, Math.min(HEAD_BYTES, size));
-    const headLines = headStr.split(/\r?\n/);
+    const { head, revision } = readRecord(fd, filePath, stat);
+    const headLines = head.toString('utf8').split(/\r?\n/);
 
     let id = null;
     let cwd = "";
@@ -168,7 +165,8 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
     }
 
     if (!normPath(cwd)) { skipped++; return null; }
-    if (!id) id = path.basename(filePath, ".jsonl").split("_").pop() || path.basename(filePath, ".jsonl");
+    // IDs are also used in project-tree actions and pin lookups.
+    if (typeof id !== 'string' || !/^\w[\w-]*$/.test(id)) { skipped++; return null; }
     if (requirePinned && !pinned.has(id)) return null;
 
     if (size > HEAD_BYTES) title = getLatestTitle(filePath, stat, fd, size) || title;
@@ -176,7 +174,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
     if (!title) title = id.slice(0, 8);
     if (title.length > 72) title = title.slice(0, 71) + "…";
 
-    return { id, file: filePath.replace(/\\/g, "/"), cwd, title, updatedAt: stat.mtimeMs || timestamp };
+    return { id, file: filePath, cwd, title, revision, updatedAt: stat.mtimeMs || timestamp };
   } catch {
     skipped++;
     return null;
@@ -189,7 +187,7 @@ function parseJsonlSession(filePath, stat, requirePinned = false) {
 
 let skipped = 0;
 function scan() {
-  const rootDir = path.join(HOME, ".omp", "agent", "sessions");
+  const rootDir = path.join(AGENT_DIR, 'sessions');
   const byCwd = Object.create(null);
   const missing = new Set(pinned);
   const overflow = [];
@@ -270,5 +268,30 @@ function scan() {
   return byCwd;
 }
 
+// OMP's terminal links contain the cwd and current transcript on separate
+// lines. These are change notifications only; Tern owns live identity.
+function terminalLinks() {
+  const links = Object.create(null);
+  if (!openFiles.size) return links;
+  const folder = path.join(AGENT_DIR, 'terminal-sessions');
+  let entries;
+  try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch { return links; } // OMP does not write links for every terminal.
+  const bytes = Buffer.allocUnsafe(16384);
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const file = path.join(folder, entry.name);
+    let fd;
+    try {
+      fd = fs.openSync(file, 'r');
+      const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+      const target = bytes.toString('utf8', 0, count).split(/\r?\n/, 2)[1];
+      if (target && openFiles.has(normPath(target))) links[file] = target;
+    } catch { /* a terminal may have closed */ }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  return links;
+}
+
 const byCwd = scan();
-process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped }));
+process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped, links: terminalLinks() }));

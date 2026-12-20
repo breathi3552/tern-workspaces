@@ -5,3 +5,16 @@ version = "0.1.0"
 description = "Persistent project sidebar bound to Tern native sessions, root-locked tabs/splits/agents, and omp session resume."
 icon = "folder"
 window = "window.luau"
+styles = ["projects.css"]
+
+[ui.projects]
+entry = "projects.luau"
+
+[ui.launch]
+entry = "launch.luau"
+
+[[blocks]]
+id = "launch"
+title = "Project launch context"
+palette = false
+ui = "launch"

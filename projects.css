@@ -1,0 +1,67 @@
+#sidebar > .plugin-mount[data-plugin="tern-workspaces"] {
+	display: flex; flex-direction: column; min-height: 0; min-width: 0; max-height: 50%;
+}
+/* Fail open on an unfamiliar Tern sidebar. The mount alone is insufficient:
+   require the rendered tree and both native controls before replacing either. */
+#sidebar:has(> .tn-vt):has(> .tn-vt-find):has(> .plugin-mount[data-plugin="tern-workspaces"] .workspace-tree) > .tn-vt,
+#sidebar:has(> .tn-vt):has(> .tn-vt-find):has(> .plugin-mount[data-plugin="tern-workspaces"] .workspace-tree) > .tn-vt-find {
+	display: none;
+}
+#sidebar:has(> .tn-vt):has(> .tn-vt-find) > .plugin-mount[data-plugin="tern-workspaces"]:has(.workspace-tree) {
+	flex: 1; max-height: none;
+}
+/* Constrain Tern's intermediate wrapper so the rows, not the mount, scroll. */
+#sidebar > .plugin-mount[data-plugin="tern-workspaces"] > .plugin-ui {
+	display: flex; flex-direction: column; min-height: 0; flex: 1;
+}
+.workspace-tree {
+	display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1;
+	font-size: 13px; color: var(--t1); padding: 4px;
+}
+.workspace-tree .head { display: flex; align-items: center; padding-left: 8px; margin-bottom: 6px; }
+.workspace-tree .name { font-weight: 600; flex: 1; min-width: 0; }
+.workspace-tree .filter { display: flex; align-items: center; margin: 0 0 6px 4px; }
+.workspace-tree .filter input {
+	flex: 1; min-width: 0; padding: 6px 8px; border: none; border-radius: 5px;
+	background: var(--bg-3); color: inherit; font: inherit;
+}
+.workspace-tree .filter input:focus { outline: 1px solid var(--accent); }
+.workspace-tree .rows { overflow-y: auto; min-height: 0; flex: 1; }
+.workspace-tree button {
+	background: transparent; border: none; border-radius: 5px; color: inherit;
+	text-align: left; padding: 6px 8px; cursor: pointer;
+}
+.workspace-tree button:hover { background: var(--bg-3); }
+.workspace-tree button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.workspace-tree .tool {
+	display: flex; flex-shrink: 0; align-items: center; justify-content: center;
+	width: 28px; height: 28px; padding: 0; color: var(--t2);
+}
+.workspace-tree .tool .ico { width: 15px; height: 15px; }
+.workspace-tree .empty { padding: 12px 8px 2px; color: var(--t2); }
+.workspace-tree .add { color: var(--accent); }
+.workspace-tree .project { display: flex; align-items: center; min-height: 32px; }
+.workspace-tree .current { color: var(--accent); background: var(--bg-3); border-radius: 5px; }
+.workspace-tree .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-tree .group { margin-bottom: 5px; }
+.workspace-tree .project .name { padding-left: 3px; }
+.workspace-tree .leaf, .workspace-tree .pages, .workspace-tree .summary {
+	display: flex; align-items: center; gap: 6px;
+}
+.workspace-tree .summary { flex-wrap: wrap; padding: 2px 8px 4px 31px; font-size: 11px; }
+.workspace-tree .leaf { width: 100%; padding-left: 22px; min-height: 28px; }
+.workspace-tree .leaf .ico { width: 13px; height: 13px; }
+.workspace-tree .label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-tree .block { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.workspace-tree .block .label { flex: none; }
+.workspace-tree .location { color: var(--t2); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-tree .active .label { font-weight: 600; }
+.workspace-tree .detail { font-size: 11px; flex-shrink: 0; }
+.workspace-tree .heading { font-size: 12px; padding: 6px 8px 3px 22px; }
+.workspace-tree .pages { padding-left: 14px; font-size: 12px; }
+.workspace-tree .heading, .workspace-tree .history, .workspace-tree .pages { color: var(--t2); }
+.workspace-tree .active { background: rgb(from var(--accent) r g b / 10%); }
+.workspace-tree .waiting { color: var(--warn); }
+.workspace-tree .working { color: var(--accent); }
+.workspace-tree .failed { color: var(--bad); }
+.workspace-tree .done { color: var(--ok); }
