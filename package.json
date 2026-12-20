@@ -1,9 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "test": "node tests/run.mjs && node --test tests/history.test.mjs"
-  },
-  "devDependencies": {
-    "luau-web": "1.5.1"
+    "test": "node --test tests/history.test.mjs",
+    "e2e": "node --test --test-concurrency=1 \"tests/e2e/*.test.mjs\""
   }
 }
