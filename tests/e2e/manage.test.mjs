@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { desktop } from './desktop.mjs';
 import { isolateOmp, transcript } from './omp.mjs';
 
 async function register(lab, cwd) {
   const w = await lab.open({ cwd });
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('OMP history');
   return w;
 }
@@ -19,7 +18,7 @@ async function menu(w, row, item) {
 }
 
 async function firstInPicker(w, id) {
-  await w.command('Resume OMP History');
+  await w.command('Open OMP History');
   await w.visible(new RegExp(id), 'ListBoxOption');
   assert.match((await w.state()).picker.selected, new RegExp(id));
   await w.ctl('key', 'Escape');
@@ -100,7 +99,7 @@ desktop('renaming detects a changed conversation and preserves its namesake and 
   const reopened = await lab.open({ cwd });
   await reopened.visible('Revised title', 'Button');
   await reopened.visible('Same topic', 'Button');
-  await reopened.command('Resume OMP History');
+  await reopened.command('Open OMP History');
   await reopened.visible(new RegExp('Revised title.*' + first.id), 'ListBoxOption');
   await reopened.visible(new RegExp('Same topic.*' + second.id), 'ListBoxOption');
 });
@@ -118,18 +117,18 @@ desktop('cancel preserves the selected OMP transcript and pin; confirm removes o
   await menu(w, row, 'Pin');
   await w.wait('the pinned namesake first', async () =>
     (await w.nodes()).find(n => n.role === 'Button' && n.name.startsWith('Same topic'))?.name.includes(first.id));
-  await menu(w, row, 'Delete');
+  await menu(w, row, 'Delete conversation…');
   await w.visible(confirm, 'ListBoxOption');
   await w.click('Cancel', 'ListBoxOption');
   await firstInPicker(w, first.id);
   assert.equal(readFileSync(first.path, 'utf8'), original);
-  await menu(w, row, 'Delete');
+  await menu(w, row, 'Delete conversation…');
   await w.click(confirm, 'ListBoxOption');
   await w.click('Refresh projects', 'Button');
   await w.visible('Same topic', 'Button');
   assert.ok(!existsSync(first.path));
   assert.equal(readFileSync(second.path, 'utf8'), other);
-  await w.command('Resume OMP History');
+  await w.command('Open OMP History');
   await w.visible(new RegExp(second.id), 'ListBoxOption');
   assert.equal((await w.state()).picker.rows, 1);
   await w.ctl('key', 'Escape');
@@ -151,7 +150,7 @@ desktop('delete refuses changed, missing and unwritable targets and permits a fr
   utimesSync(target.path, 1, 1);
   const w = await register(lab, cwd);
   const confirm = new RegExp('Delete permanently.*' + target.id);
-  await menu(w, 'Before', 'Delete');
+  await menu(w, 'Before', 'Delete conversation…');
   await w.visible(confirm, 'ListBoxOption');
   writeFileSync(target.path, replacement);
   utimesSync(target.path, 1, 1);
@@ -160,7 +159,7 @@ desktop('delete refuses changed, missing and unwritable targets and permits a fr
   await w.visible(/Conversation changed/);
   assert.equal(readFileSync(target.path, 'utf8'), replacement);
 
-  await menu(w, 'Edited', 'Delete');
+  await menu(w, 'Edited', 'Delete conversation…');
   await w.visible(confirm, 'ListBoxOption');
   renameSync(target.path, target.path + '.offline');
   await w.click(confirm, 'ListBoxOption');
@@ -170,7 +169,7 @@ desktop('delete refuses changed, missing and unwritable targets and permits a fr
   chmodSync(target.path, 0o444);
   try {
     await w.click('Refresh projects', 'Button');
-    await menu(w, 'Edited', 'Delete');
+    await menu(w, 'Edited', 'Delete conversation…');
     await w.click(confirm, 'ListBoxOption');
     await w.visible(/Access denied/);
     assert.equal(readFileSync(target.path, 'utf8'), replacement);
@@ -180,7 +179,7 @@ desktop('delete refuses changed, missing and unwritable targets and permits a fr
   transcript(lab, cwd, 'Recovered', 'New transcript');
   await w.click('Refresh projects', 'Button');
   await w.visible('Recovered', 'Button');
-  await menu(w, 'Edited', 'Delete');
+  await menu(w, 'Edited', 'Delete conversation…');
   await w.click(confirm, 'ListBoxOption');
   await w.wait('the selected conversation removed', async () =>
     !(await w.nodes()).some(n => n.name === 'Edited') && !existsSync(target.path));
@@ -199,7 +198,7 @@ desktop('a live OMP switch invalidates pending history edits and resume', async 
   await w.wait('the first conversation', async () =>
     (await w.nodes()).some(n => n.name === 'Initial marker'), 12000);
   const pane = String((await w.state()).focused.id);
-  await menu(w, 'Next topic', 'Delete');
+  await menu(w, 'Next topic', 'Delete conversation…');
   const confirm = new RegExp(`Delete permanently.*${next.id}`);
   await w.visible(confirm, 'ListBoxOption');
   // Another Tern client changes the real Agent while the window shows a modal.
@@ -229,8 +228,7 @@ desktop('a live OMP switch invalidates pending history edits and resume', async 
   await switchTo(next);
   await w.click('Pin', 'MenuItem');
   await w.visible('Pin failed');
-  const registry = join(lab.config, 'plugin-data', 'tern-workspaces', 'kv.json');
-  assert.ok(!JSON.parse(readFileSync(registry, 'utf8'))['registry:v1'].pinned_ids?.includes(next.id));
+  assert.ok(!JSON.parse(readFileSync(lab.storage, 'utf8'))['project-registry'].pinned_conversation_ids?.includes(next.id));
   await w.click('Starting topic', 'Button', 'right');
   await switchTo(first);
   await w.click('Resume', 'MenuItem');
@@ -244,12 +242,9 @@ desktop('a project on another host cannot expose or act on local OMP history at 
   const cwd = lab.project('Atlas');
   const item = transcript(lab, cwd, 'Local only', 'Private transcript');
   const original = readFileSync(item.path, 'utf8');
-  const data = join(lab.config, 'plugin-data', 'tern-workspaces');
-  mkdirSync(data, { recursive: true });
-  const file = join(data, 'kv.json');
   const project = { id: 'atlas', name: 'Client', cwd, key: cwd.replaceAll('\\', '/').toLowerCase(), session_name: '' };
   function host(id) {
-    writeFileSync(file, JSON.stringify({ 'registry:v1': { projects: [{ ...project, host: id }] } }));
+    lab.seedProjects([{ ...project, host: id }]);
   }
   host(999);
   const w = await lab.open({ cwd: lab.project('Other') });
@@ -262,7 +257,7 @@ desktop('a project on another host cannot expose or act on local OMP history at 
   await w.ctl('files', 'wait');
   const header = await w.visible('Atlas', 'Button');
   await w.ctl('move', header.x, header.y);
-  await w.click('Resume OMP history', 'Button');
+  await w.click('Open OMP history', 'Button');
   await w.visible('Add this folder as a project first');
   assert.ok(!(await w.nodes()).some(n => n.name === 'Local only'));
   const local = async () => {
@@ -273,7 +268,7 @@ desktop('a project on another host cannot expose or act on local OMP history at 
 
   // The project can change hosts while a native menu, prompt or picker is open.
   await local();
-  await menu(w, 'Local only', 'Delete');
+  await menu(w, 'Local only', 'Delete conversation…');
   await w.visible(/Delete permanently/, 'ListBoxOption');
   host(999);
   await w.click(/Delete permanently/, 'ListBoxOption');
@@ -291,7 +286,7 @@ desktop('a project on another host cannot expose or act on local OMP history at 
   host(999);
   await w.click('Pin', 'MenuItem');
   await w.visible('Pin failed');
-  assert.ok(!JSON.parse(readFileSync(file, 'utf8'))['registry:v1'].pinned_ids?.includes(item.id));
+  assert.ok(!JSON.parse(readFileSync(lab.storage, 'utf8'))['project-registry'].pinned_conversation_ids?.includes(item.id));
   await local();
   await w.click('Local only', 'Button', 'right');
   host(999);
@@ -313,10 +308,10 @@ desktop('a pinned conversation stays retryable when its pin cannot be saved', as
   await menu(w, 'Pinned topic', 'Pin');
   await w.wait('the pinned topic first', async () =>
     (await w.nodes()).find(n => n.role === 'Button' && n.name.endsWith('topic'))?.name === 'Pinned topic');
-  const registry = join(lab.config, 'plugin-data', 'tern-workspaces', 'kv.json');
+  const registry = lab.storage;
   chmodSync(registry, 0o444);
   try {
-    await menu(w, 'Pinned topic', 'Delete');
+    await menu(w, 'Pinned topic', 'Delete conversation…');
     await w.click(/Delete permanently/, 'ListBoxOption');
     await w.visible('Could not save projects');
     assert.ok(existsSync(item.path));
@@ -324,8 +319,36 @@ desktop('a pinned conversation stays retryable when its pin cannot be saved', as
   } finally {
     chmodSync(registry, 0o600);
   }
-  await menu(w, 'Pinned topic', 'Delete');
+  await menu(w, 'Pinned topic', 'Delete conversation…');
   await w.click(/Delete permanently/, 'ListBoxOption');
   await w.wait('deletion after restoring permissions', async () =>
     !existsSync(item.path) && !(await w.nodes()).some(n => n.name === 'Pinned topic'));
+});
+
+desktop('a failed transcript deletion keeps the pin across restart and allows a fresh deletion', async lab => {
+  const cwd = lab.project('Atlas');
+  const item = transcript(lab, cwd, 'Pinned topic', 'Pinned transcript');
+  utimesSync(item.path, 1, 1);
+  const newer = transcript(lab, cwd, 'Newer topic', 'Other transcript');
+  const original = readFileSync(item.path, 'utf8');
+  const w = await register(lab, cwd);
+  await menu(w, 'Pinned topic', 'Pin');
+  await firstInPicker(w, item.id);
+  chmodSync(item.path, 0o444);
+  try {
+    await menu(w, 'Pinned topic', 'Delete conversation…');
+    await w.click(/Delete permanently/, 'ListBoxOption');
+    await w.visible(/Access denied/);
+    assert.equal(readFileSync(item.path, 'utf8'), original);
+  } finally {
+    chmodSync(item.path, 0o600);
+  }
+  await w.close();
+  const reopened = await lab.open({ cwd });
+  await reopened.visible('Pinned topic', 'Button');
+  await firstInPicker(reopened, item.id);
+  await menu(reopened, 'Pinned topic', 'Delete conversation…');
+  await reopened.click(/Delete permanently/, 'ListBoxOption');
+  await reopened.wait('the selected transcript removed', async () => !existsSync(item.path));
+  await firstInPicker(reopened, newer.id);
 });

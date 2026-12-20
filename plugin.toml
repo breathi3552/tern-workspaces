@@ -1,8 +1,8 @@
 schema = 1
-id = "tern-workspaces"
-name = "Workspaces"
+id = "tern-project-space"
+name = "Tern Project Space"
 version = "0.1.0"
-description = "Persistent project sidebar bound to Tern native sessions, root-locked tabs/splits/agents, and omp session resume."
+description = "Switch between project spaces in the global sidebar, start terminals and Agents at the project root, and resume OMP conversations."
 icon = "folder"
 window = "window.luau"
 styles = ["projects.css"]
@@ -15,6 +15,6 @@ entry = "launch.luau"
 
 [[blocks]]
 id = "launch"
-title = "Project launch context"
+title = "Project space launch context"
 palette = false
 ui = "launch"

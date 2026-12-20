@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { desktop } from './desktop.mjs';
 import { transcript } from './omp.mjs';
 
@@ -38,8 +36,6 @@ async function cycle(w, toggle) {
 }
 
 async function longList(lab) {
-  const data = join(lab.config, 'plugin-data', 'tern-workspaces');
-  mkdirSync(data, { recursive: true });
   const entries = Array.from({ length: 30 }, (_, i) => {
     const id = `item-${i + 1}`;
     const cwd = lab.project(id);
@@ -48,7 +44,7 @@ async function longList(lab) {
       session_name: '', host: 0, expanded: false,
     };
   });
-  writeFileSync(join(data, 'kv.json'), JSON.stringify({ 'registry:v1': { projects: entries } }));
+  lab.seedProjects(entries);
   const w = await lab.open();
   await w.ctl('locale', 'en-US');
   await w.ctl('resize', 800, 440);
@@ -130,7 +126,7 @@ desktop('Ctrl+Alt+B opens, hides and reopens Projects in the active window', asy
   const w = await lab.open();
   await w.click('Hide Projects', 'Button');
   await native(w);
-  await cycle(w, await shortcut(w, 'Toggle Projects View', 'B'));
+  await cycle(w, await shortcut(w, 'Tern Project Space: Toggle Projects View', 'B'));
   assert.deepEqual((await w.state()).tabs.map(t => t.panes), [1]);
 });
 
@@ -139,15 +135,15 @@ desktop('Ctrl+Alt+A, P and H open the add, switch and OMP history pickers', asyn
   transcript(lab, cwd, 'Investigate the aurora', 'Check the forecast');
   const w = await lab.open({ cwd });
   await w.ctl('locale', 'en-US');
-  const add = await shortcut(w, 'Add Project', 'A');
+  const add = await shortcut(w, 'Tern Project Space: Add Project', 'A');
   await add();
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
-  const switchProject = await shortcut(w, 'Switch Project', 'P');
-  await switchProject();
+  const switchSpace = await shortcut(w, 'Tern Project Space: Switch Project Space', 'P');
+  await switchSpace();
   await w.visible(new RegExp(RegExp.escape(cwd), 'i'), 'ListBoxOption');
   await w.ctl('key', 'Escape');
-  const history = await shortcut(w, 'Resume OMP History', 'H');
+  const history = await shortcut(w, 'Tern Project Space: Open OMP History', 'H');
   await history();
   await w.visible(/Investigate the aurora/, 'ListBoxOption');
 });
@@ -181,7 +177,7 @@ desktop('rapid toggles and plugin reload respect each window’s own navigation'
   assert.deepEqual(await Promise.all([work(a), work(b)]), before);
 });
 
-desktop('only hiding Projects changes navigation across tabs, sessions and restart', async lab => {
+desktop('only hiding Projects changes navigation across tabs, Tern Sessions and restart', async lab => {
   const w = await lab.open();
   await w.ctl('locale', 'en-US');
   await w.command('New tab');
@@ -199,7 +195,7 @@ desktop('only hiding Projects changes navigation across tabs, sessions and resta
   const session = state => state.sessions.find(s => s.current).name;
   const first = session(await w.state());
   await w.command('New session');
-  await w.wait('a different session', async () => session(await w.state()) !== first);
+  await w.wait('a different Tern Session', async () => session(await w.state()) !== first);
   await native(w);
   await w.close();
   const restarted = await lab.open();

@@ -2,6 +2,6 @@
 return {
 	mount = function(ui)
 		ui.el("launch", "", "p")
-		ui.text("launch", "Opening project block…")
+		ui.text("launch", "Opening block in project space…")
 	end,
 }

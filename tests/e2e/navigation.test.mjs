@@ -8,7 +8,7 @@ desktop('first install offers a project folder without consuming a content pane'
   assert.deepEqual((await w.state()).tabs.map(tab => tab.panes), [1]);
 });
 
-desktop('the project tree yields native navigation to unbound sessions on demand', async lab => {
+desktop('the project tree yields native navigation to unbound Tern Sessions on demand', async lab => {
   const w = await lab.open();
   await w.visible('Projects', 'Label');
   assert.ok(!(await w.nodes()).some(n => n.role === 'SearchInput' || n.name === 'Atlas'));
@@ -17,15 +17,15 @@ desktop('the project tree yields native navigation to unbound sessions on demand
   await w.click('Atlas', 'Button');
   await w.command('Toggle Projects View');
   await w.click('Add project', 'Button');
-  await w.visible(/添加当前目录.*Atlas/);
+  await w.visible(/Add current folder.*Atlas/);
 });
 
-desktop('selecting an existing project restores its session and preserves user splits', async lab => {
+desktop('switching to an open project space restores its Tern Session and preserves user splits', async lab => {
   const cwd = lab.project('Atlas');
   const w = await lab.open({ cwd });
   await w.ctl('locale', 'en-US');
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   await w.command('Split Right');
   await w.wait('two content panes', async () => (await w.state()).panes.length === 2);
@@ -34,7 +34,7 @@ desktop('selecting an existing project restores its session and preserves user s
   const contents = state => state.panes.map(p => p.id).sort();
 
   await w.command('New session');
-  await w.wait('an unbound session', async () => current(await w.state()) !== current(before));
+  await w.wait('an unbound Tern Session', async () => current(await w.state()) !== current(before));
   await w.command('Rename Tab');
   await w.ctl('key', 'Ctrl+a');
   await w.ctl('type', '"Unbound"');
@@ -51,6 +51,6 @@ desktop('selecting an existing project restores its session and preserves user s
 
   await w.command('Toggle Projects View');
   await w.click('Unbound', 'Button');
-  await w.wait('the original unbound session', async () => current(await w.state()) === current(unbound));
+  await w.wait('the original unbound Tern Session', async () => current(await w.state()) === current(unbound));
   assert.deepEqual(contents(await w.state()), contents(unbound));
 });

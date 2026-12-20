@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { desktop } from './desktop.mjs';
 
-desktop('disabling Workspaces restores native navigation to unbound work', async lab => {
+desktop('disabling Tern Project Space restores native navigation to unbound work', async lab => {
   const w = await lab.open();
   await w.ctl('locale', 'en-US');
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   await w.command('New session');
   await w.visible('Atlas', 'Button');
@@ -21,14 +21,16 @@ desktop('disabling Workspaces restores native navigation to unbound work', async
   await w.visible('Current project: Atlas', 'Button');
   assert.ok(!(await w.nodes()).some(n => n.role === 'SearchInput'));
   await w.ctl('prefs', 'plugins');
-  await w.ctl('a11y', 'click', '[aria-label="Workspaces"]');
+  // Tern parses the control line again, so quote the whole selector as one argument.
+  const pluginSwitch = JSON.stringify('[aria-label="Tern Project Space"]');
+  await w.ctl('a11y', 'click', pluginSwitch);
   await w.ctl('prefs', 'close');
   await w.visible(/./, 'SearchInput');
   await w.click('Independent work', 'Button');
   await w.wait('the original unbound shell', async () => (await w.state()).focused?.id === unbound);
   assert.ok(!(await w.nodes()).some(n => n.name === 'Hide Projects'));
   await w.ctl('prefs', 'plugins');
-  await w.ctl('a11y', 'click', '[aria-label="Workspaces"]');
+  await w.ctl('a11y', 'click', pluginSwitch);
   await w.ctl('prefs', 'close');
   await w.click('Atlas', 'Button');
   await w.visible('Current project: Atlas', 'Button');

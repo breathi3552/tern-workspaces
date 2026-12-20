@@ -5,7 +5,7 @@ async function atlas(lab) {
   const w = await lab.open({ cwd: lab.project('Atlas') });
   await w.ctl('locale', 'en-US');
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   return w;
 }
@@ -48,14 +48,14 @@ desktop('a block closed while its menu is open cannot redirect Close to a same-t
   assert.deepEqual(after.tabs.map(tab => tab.panes), [1]);
 });
 
-desktop('Focus crosses projects and Close removes only the chosen background block', async lab => {
+desktop('Focus crosses project spaces and Close removes only the chosen background block', async lab => {
   const w = await atlas(lab);
   const first = (await w.state()).focused.id;
   await w.command('New tab');
   await w.visible(/Atlas.*Tab 2.*Focused/, 'Button');
   const second = (await w.state()).focused.id;
   await w.click('Add project', 'Button');
-  await w.click(/手动输入路径/);
+  await w.click(/Enter path manually/);
   await w.ctl('key', 'Ctrl+a');
   await w.ctl('type', JSON.stringify(lab.project('Boreal').replaceAll('\\', '/')));
   await w.ctl('key', 'Enter');
@@ -84,7 +84,7 @@ desktop('Focus crosses projects and Close removes only the chosen background blo
   assert.equal((await w.state()).focused.id, second);
 });
 
-desktop('refreshing a scrolled project keeps the visible work and terminal focus', async lab => {
+desktop('refreshing a scrolled project space keeps the visible work and terminal focus', async lab => {
   const w = await atlas(lab);
   for (let n = 2; n <= 9; n++) {
     await w.command('New tab');

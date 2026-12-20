@@ -13,6 +13,7 @@ import { waitForOmp } from './omp.mjs';
 
 const exec = promisify(execFile);
 const plugin = resolve(import.meta.dirname, '../..');
+const pluginId = 'tern-project-space';
 
 async function listening(pipe) {
   const socket = connect(pipe);
@@ -118,6 +119,12 @@ export function desktop(name, run) {
     assert.equal(process.platform, 'win32', 'UNVERIFIED: requires an interactive Windows desktop with Tern 0.9.58');
     const root = mkdtempSync(join(tmpdir(), 'tern-e2e-'));
     const config = join(root, 'config'), home = join(root, 'home');
+    const data = join(config, 'plugin-data', pluginId);
+    const storage = join(data, 'kv.json');
+    function seedProjects(projects) {
+      mkdirSync(data, { recursive: true });
+      writeFileSync(storage, JSON.stringify({ 'project-registry': { projects } }));
+    }
     const socket = `\\\\.\\pipe\\${basename(root)}`;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(TERN_|OMP_|PI_|HOME$|USERPROFILE$|TMP$|TEMP$)/i.test(key)));
     Object.assign(env, {
@@ -141,11 +148,11 @@ export function desktop(name, run) {
       }
       launched = false;
     }
-    async function restart(old, upgrade) {
+    async function restart(old, beforeStart) {
       assert.ok(windows.includes(old) && daemon && daemon.exitCode === null);
       await old.close();
       await stopDaemon();
-      upgrade?.();
+      beforeStart?.();
       return open({ ownDaemon: true, restore: true });
     }
     function project(name) {
@@ -189,9 +196,9 @@ export function desktop(name, run) {
     try {
       mkdirSync(join(home, '.omp', 'agent', 'sessions'), { recursive: true });
       mkdirSync(join(config, 'plugins'), { recursive: true });
-      writeFileSync(join(config, 'plugins', 'tern-workspaces.path'), plugin);
+      writeFileSync(join(config, 'plugins', `${pluginId}.path`), plugin);
       writeFileSync(join(config, 'settings.json'), '{"tabs":"Vertical"}');
-      await run({ root, config, home, env, project, open, restart });
+      await run({ root, config, home, env, project, open, restart, storage, seedProjects });
     } catch (error) {
       const evidence = mkdtempSync(join(tmpdir(), 'tern-evidence-'));
       console.error(`Desktop scenario failed; evidence: ${evidence}`);

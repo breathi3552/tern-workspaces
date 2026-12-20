@@ -1,4 +1,4 @@
-// Fast scanner for local omp session transcripts (~/.omp/agent/sessions/*/*.jsonl).
+// Fast scanner for local OMP conversation transcripts (~/.omp/agent/sessions/*/*.jsonl).
 // Outputs JSON: { byCwd: { [normCwd]: Array<{ id, file, cwd, title, updatedAt, revision }> } }
 import fs from "node:fs";
 import path from "node:path";
@@ -129,7 +129,7 @@ function getLatestTitle(filePath, stat, fd, size) {
   return title;
 }
 
-function parseJsonlSession(filePath, stat, requirePinned = false) {
+function parseOmpConversation(filePath, stat, requirePinned = false) {
   let fd;
   try {
     fd = fs.openSync(filePath, "r");
@@ -201,7 +201,7 @@ function scan() {
     }
   }
   function include(fp, st, onlyPinned) {
-    const parsed = parseJsonlSession(fp, st, onlyPinned);
+    const parsed = parseOmpConversation(fp, st, onlyPinned);
     if (!parsed) return;
     if (missing.delete(parsed.id) && cacheDir && hints.get(fp) !== parsed.id) {
       try {
@@ -255,7 +255,7 @@ function scan() {
     }
   }
 
-  // Imported files need not encode the session ID in their name. Probe only
+  // Imported files need not encode the conversation ID in their name. Probe only
   // unresolved pins after every directory's recent entries and hints were tried.
   for (const { fp, st } of overflow) {
     if (!missing.size) break;

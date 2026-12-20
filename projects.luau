@@ -18,8 +18,8 @@ local function menu(ui, items, anchor)
 	end
 end
 
-local function new_items(project, launches, items)
-	local prefix = "launch=" .. project.launch_target .. ":"
+local function new_items(space, launches, items)
+	local prefix = "launch=" .. space.launch_target .. ":"
 	items = items or {}
 	for _, launch in launches do
 		if launch.separator then table.insert(items, "-") end
@@ -28,32 +28,32 @@ local function new_items(project, launches, items)
 	return items
 end
 
-local function project_menu(project, launches)
-	local id = project.id
+local function project_space_menu(space, launches)
+	local id = space.id
 	local items = {
-		{ id = "open=" .. id, label = project.live and "Switch" or "Open" },
-		{ id = "rename=" .. id, label = "Rename" },
+		{ id = "open-space=" .. id, label = space.has_binding and "Switch to project space" or "Open project space" },
+		{ id = "rename=" .. id, label = "Rename project" },
 	}
-	if project.close_target then
-		table.insert(items, { id = "close-sess=" .. project.close_target, label = "Close session", destructive = true })
+	if space.close_session_target then
+		table.insert(items, { id = "close-tern-session=" .. space.close_session_target, label = "Close Tern Session", destructive = true })
 	end
-	table.insert(items, { id = "del-proj=" .. id, label = "Remove", destructive = true })
+	table.insert(items, { id = "remove-project=" .. id, label = "Remove from Projects", destructive = true })
 	table.insert(items, "-")
-	return new_items(project, launches, items)
+	return new_items(space, launches, items)
 end
 
-local function pane_row(ui, group, project, pane)
-	local target = project.id .. ":" .. pane.id
+local function block_row(ui, group, space, block)
+	local target = space.id .. ":" .. block.id
 	local focus = "focus-block=" .. target
-	local status = pane.status
+	local status = block.status
 	local state = ({ waiting = "Waiting", working = "Running", done = "Done", failed = "Failed" })[status.kind]
 	local detail = state or ""
 	if status.text ~= "" then detail ..= " " .. status.text end
 	if status.unseen then detail ..= " · Unread" end
-	local focused = project.current and pane.focused
-	local label = pane.label .. " · " .. pane.location .. (detail ~= "" and (" · " .. detail) or "")
+	local focused = space.current and block.focused
+	local label = block.label .. " · " .. block.location .. (detail ~= "" and (" · " .. detail) or "")
 	if focused then label ..= " · Focused" end
-	local button = kit.el(group, "pane-" .. pane.id, "button", {
+	local button = kit.el(group, "block-" .. block.id, "button", {
 		class = "leaf " .. status.kind .. (focused and " active" or ""),
 		title = label, ["aria-label"] = label,
 		on = {
@@ -67,82 +67,82 @@ local function pane_row(ui, group, project, pane)
 			end, group.key),
 		},
 	})
-	kit.el(button, "icon", "span", { icon = pane.icon })
-	local block = kit.el(button, "block", "span", { class = "block" })
-	kit.el(block, "label", "span", { class = "label", text = pane.label })
-	kit.el(block, "location", "span", { class = "location", text = pane.location })
+	kit.el(button, "icon", "span", { icon = block.icon })
+	local content = kit.el(button, "block", "span", { class = "block" })
+	kit.el(content, "label", "span", { class = "label", text = block.label })
+	kit.el(content, "location", "span", { class = "location", text = block.location })
 	if detail ~= "" then kit.el(button, "status", "span", { class = "detail", text = detail }) end
 end
 
-local function history_row(ui, group, project, session)
-	local id = session.id
-	local target = project.id .. ":" .. id .. ":" .. session.revision
+local function conversation_row(ui, group, space, conversation)
+	local id = conversation.id
+	local target = space.id .. ":" .. id .. ":" .. conversation.revision
 	local resume = "resume-omp=" .. target
-	local label = session.title .. " · " .. id
+	local label = conversation.title .. " · " .. id
 	local button = kit.el(group, "history-" .. id, "button", {
-		class = session.pinned and "leaf pinned" or "leaf history",
-		title = label, ["aria-label"] = session.duplicate and label or session.title,
+		class = conversation.pinned and "leaf pinned" or "leaf history",
+		title = label, ["aria-label"] = conversation.duplicate and label or conversation.title,
 		on = {
 			click = action(ui, resume),
 			contextmenu = menu(ui, function()
 				return {
 					{ id = resume, label = "Resume" },
-					{ id = (session.pinned and "unpin-sess=" or "pin-sess=") .. target, label = session.pinned and "Unpin" or "Pin" },
-					{ id = "rename-sess=" .. target, label = "Rename" },
+					{ id = (conversation.pinned and "unpin-omp=" or "pin-omp=") .. target, label = conversation.pinned and "Unpin" or "Pin" },
+					{ id = "rename-omp=" .. target, label = "Rename" },
 					"-",
-					{ id = "del-sess=" .. target, label = "Delete", destructive = true },
+					{ id = "delete-omp=" .. target, label = "Delete conversation…", destructive = true },
 				}
 			end, group.key),
 		},
 	})
-	kit.el(button, "icon", "span", { icon = session.pinned and "pin" or "history" })
-	kit.el(button, "title", "span", { class = "label", text = session.title })
-	local detail = if session.duplicate then id:sub(-8) else session.when
+	kit.el(button, "icon", "span", { icon = conversation.pinned and "pin" or "history" })
+	kit.el(button, "title", "span", { class = "label", text = conversation.title })
+	local detail = if conversation.duplicate then id:sub(-8) else conversation.when
 	kit.el(button, "time", "span", { class = "detail", text = detail })
 end
 
-local function project_row(ui, rows, project, launches)
-	local group = kit.el(rows, project.id, "div", { class = "group" })
-	local row = kit.el(group, "row", "div", { class = project.current and "project current" or "project" })
-	local fold = project.expanded and "Collapse " or "Expand "
-	tool(row, "fold", fold .. project.name, project.expanded and "chev" or "chev-r", action(ui, "toggle=" .. project.id))
+local function project_space_row(ui, rows, space, launches)
+	local group = kit.el(rows, space.id, "div", { class = "group" })
+	local row = kit.el(group, "row", "div", { class = space.current and "project-space current" or "project-space" })
+	local fold = space.expanded and "Collapse " or "Expand "
+	tool(row, "fold", fold .. space.name, space.expanded and "chev" or "chev-r", action(ui, "toggle=" .. space.id))
 	kit.el(row, "open", "button", {
-		class = "name", text = project.name, title = project.cwd,
-		["aria-label"] = project.current and ("Current project: " .. project.name) or project.name,
+		class = "name", text = space.name, title = space.root,
+		["aria-label"] = space.current and ("Current project: " .. space.name) or space.name,
 		on = {
-			click = action(ui, "open=" .. project.id),
-			contextmenu = menu(ui, function() return project_menu(project, launches) end),
+			click = action(ui, "open-space=" .. space.id),
+			contextmenu = menu(ui, function() return project_space_menu(space, launches) end),
 		},
 	})
-	if project.counts then
+	if space.counts then
 		local summary = kit.el(group, "summary", "div", { class = "summary" })
 		for _, kind in { "failed", "waiting", "working", "done", "unread" } do
-			local count = project.counts[kind]
+			local count = space.counts[kind]
 			if count then
 				local label = if kind == "working" then "running" else kind
 				kit.el(summary, kind, "span", { class = kind, text = count .. " " .. label })
 			end
 		end
 	end
-	tool(row, "new", "New in " .. project.name, "plus", menu(ui, function() return new_items(project, launches) end))
-	if not project.expanded then return end
-	for _, pane in project.panes do pane_row(ui, group, project, pane) end
-	local history = project.history
+	tool(row, "new", "New in " .. space.name, "plus", menu(ui, function() return new_items(space, launches) end))
+	if not space.expanded then return end
+	for _, block in space.blocks do block_row(ui, group, space, block) end
+	local history = space.omp_history
 	if #history.rows > 0 then
 		kit.el(group, "heading", "div", { class = "heading", text = "OMP history" })
-		for _, session in history.rows do history_row(ui, group, project, session) end
-	elseif #project.panes == 0 then
+		for _, conversation in history.rows do conversation_row(ui, group, space, conversation) end
+	elseif #space.blocks == 0 then
 		kit.el(group, "start", "div", { class = "heading", text = "Use + to start work" })
 	end
 	if history.remaining > 0 or history.paged then
 		local controls = kit.el(group, "pages", "div", { class = "pages" })
 		if history.remaining > 0 then
 			kit.el(controls, "more", "button", {
-				text = "More (" .. history.remaining .. ")", on = { click = action(ui, "hist-more=" .. project.id) },
+				text = "More (" .. history.remaining .. ")", on = { click = action(ui, "hist-more=" .. space.id) },
 			})
 		end
 		if history.paged then
-			kit.el(controls, "less", "button", { text = "Collapse", on = { click = action(ui, "hist-less=" .. project.id) } })
+			kit.el(controls, "less", "button", { text = "Collapse", on = { click = action(ui, "hist-less=" .. space.id) } })
 		end
 	end
 end
@@ -162,10 +162,10 @@ local function render(ui, model, top, focus_filter)
 		render(ui, model, if value and value ~= "" then 0 else unfiltered_top)
 	end
 	view.render(ui, "", nil, function(root)
-		local panel = kit.el(root, "projects", "div", { class = "workspace-tree" })
+		local panel = kit.el(root, "projects", "div", { class = "project-tree" })
 		local head = kit.el(panel, "header", "div", { class = "head" })
 		kit.el(head, "title", "span", { class = "name", text = "Projects" })
-		if #model.projects > 0 then
+		if #model.project_spaces > 0 then
 			tool(head, "search", "Filter projects", "search", function()
 				if filter == nil then filter = "" end
 				render(ui, model, nil, true)
@@ -186,7 +186,7 @@ local function render(ui, model, top, focus_filter)
 			tool(bar, "clear", "Clear filter", "x", function() change_filter(nil) end)
 		end
 		rows = kit.el(panel, "rows", "div", { class = "rows", on = { scroll = remember_scroll } })
-		if #model.projects == 0 then
+		if #model.project_spaces == 0 then
 			kit.el(rows, "empty", "div", { class = "empty", text = "No projects yet" })
 			kit.el(rows, "add", "button", {
 				class = "add", text = "Add a project folder", on = { click = action(ui, "add-project") },
@@ -194,13 +194,13 @@ local function render(ui, model, top, focus_filter)
 		end
 		local query = filter and filter:lower() or ""
 		local matched = false
-		for _, project in model.projects do
-			if query == "" or project.name:lower():find(query, 1, true) or project.cwd:lower():find(query, 1, true) then
-				project_row(ui, rows, project, model.launches)
+		for _, space in model.project_spaces do
+			if query == "" or space.name:lower():find(query, 1, true) or space.root:lower():find(query, 1, true) then
+				project_space_row(ui, rows, space, model.launches)
 				matched = true
 			end
 		end
-		if not matched and #model.projects > 0 then
+		if not matched and #model.project_spaces > 0 then
 			kit.el(rows, "empty", "div", { class = "empty", text = "No matching projects" })
 		end
 	end)

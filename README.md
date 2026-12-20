@@ -1,10 +1,10 @@
-# tern-workspaces
+# Tern Project Space
 
-Projects uses Tern's window sidebar to switch between project folders and their native sessions. It leaves every content pane available for work. Tested on [Tern](https://tern.build) 0.9.58 for Windows.
+Use **Projects** in the global sidebar to switch between project spaces without taking up a pane. A **project** is the project itself and its files. Its **project space** brings together the terminals, Agents, other blocks and OMP history you use in Tern. Tested on [Tern](https://tern.build) 0.9.58 for Windows.
 
 ## Installation
 
-Install the plugin from GitHub:
+Install **Tern Project Space** (`tern-project-space`) from its GitHub repository:
 
 ```sh
 tern plugin install github.com/breathi3552/tern-workspaces
@@ -12,37 +12,40 @@ tern plugin install github.com/breathi3552/tern-workspaces
 
 To work on the plugin locally, run `tern plugin link .` **instead** from the checkout containing `plugin.toml`. Tern loads the files in place, so keep that checkout available.
 
+If you used a previous plugin, disable it before installing this one. Tern Project Space starts with an empty project list and does not import bindings, pins or sidebar preferences. Add your project roots again. This does not delete project files, Tern Sessions or OMP transcripts.
+
 OMP history requires Node.js on the desktop and `omp` on PATH to resume conversations. The Windows folder picker requires `pwsh` and always browses the desktop host. To add a folder on a remote host, enter its path manually while connected to that host.
 
 ## Getting started
 
-Run **Project Spaces: Add Project…** from the command palette and choose a folder. Click its name in Projects to open or switch to its Tern session. Removing the project from the tree does not close the session or delete the folder.
+Run **Tern Project Space: Add Project…** from the command palette and choose the project’s root folder. Click the project name in **Projects** to open its project space or switch back to it.
 
-- **Persistent Workspaces**: Projects reconnect to restored Tern sessions after restart. Opening a dormant project recreates its session only when the name is free. A conflicting session stays untouched; rename the project or the session to resolve the conflict.
-- **Unique Project Names**: Adding or renaming a project ignores surrounding whitespace and letter case when checking for duplicates. To add another folder with the same name, rename the existing project first. Older duplicate names are disambiguated without removing folders or closing sessions.
-- **Unified Tree View**: Expand projects to see live tabs (status badges, elapsed time, and block types) alongside local `omp` session history. Select **Filter projects** to search by name or path. Press `Esc` or select **Clear filter** to return to your previous position. Each window keeps its filter and scroll position when you hide and reopen Projects.
-- **Quick Row Actions**: Use a project's `+` menu or right-click the project to launch Agent, Terminal, Browser, Note, Database, Notebook, Board, Canvas, Task Manager, Screen, or Git. Git, Notebook, and Board use the project root even if the shell has changed directories.
-- **Root-Locked Commands**: In a project's session, `new_tab`, `new_shell_block`, `new_agent_block`, `split_right`, and `split_down` start new panes in the project root.
-- **OMP History**: Select a conversation to resume it in a new pane using its local transcript file. You can also pin or rename conversations. **Delete permanently** removes the transcript from disk. If a conversation has changed since the last scan, refresh history and select it again.
+- **Project bindings**: Tern groups tabs and their contents into a **Tern Session**. A project can be bound to one Tern Session on its host. Only the project bound to the active Tern Session is the **current project**. Changing a terminal’s directory does not change that binding or the project root.
+- **Reopening a project space**: After a restart, Projects reconnects to the bound Tern Session if Tern restores it. **Close Tern Session** closes that group of tabs but keeps the project in Projects. Reopening the project space creates a new Tern Session if needed. A matching name alone never establishes a binding. If the name is taken, rename the project or the conflicting Tern Session.
+- **Project names**: Names must be unique, ignoring surrounding whitespace and letter case. Use **Rename project** before adding a second folder with the same name. **Remove from Projects** removes the registration and binding without closing work or deleting files.
+- **Project tree**: Expand a project to see its open blocks, their tabs, Agent status and local OMP history. Select **Filter projects** to search by name or path. Press `Esc` or select **Clear filter** to return to your previous position. Each window keeps its filter and scroll position when you hide and reopen Projects.
+- **New blocks**: Use the `+` menu or right-click a project name to launch Agent, Terminal, Browser, Note, Database, Notebook, Board, Canvas, Task Manager, Screen, or Git. Git, Notebook, and Board use the project root even if the shell has changed directories.
+- **Project root**: In a project space, `new_tab`, `new_shell_block`, `new_agent_block`, `split_right`, and `split_down` start new panes at the project root.
+- **OMP history**: Select a conversation that isn’t already open to resume it in a new pane. You can also pin or rename it. **Delete conversation…** asks for confirmation. **Delete permanently** removes the local transcript from disk. If a conversation has changed since the last scan, refresh Projects and select it again.
 
 ## Showing and hiding Projects
 
-On first install, Projects replaces the tab list and filter in a visible side tab bar. Select **Hide Projects** (×) to get the list and filter back, including tabs in sessions with no project. Hiding the tree leaves your work open. Each window remembers its choice across tab and session switches, plugin reloads and restarts.
+On first install, Projects replaces the tab list and filter in a visible side tab bar. Select **Hide Projects** (×) to get the list and filter back, including tabs in unbound Tern Sessions. Hiding the tree leaves your work open. Each window remembers its choice across tab and project space switches, plugin reloads and restarts.
 
 Use any of these to toggle the tree:
 
-- Run **Project Spaces: Toggle Projects View** in the command palette.
-- Open **Files**, hover over the drawer and click the **Toggle Projects** folder button in its header. The adjacent buttons add the Files root as a project or open its OMP history.
+- Run **Tern Project Space: Toggle Projects View** in the command palette.
+- Open **Files**, hover over the drawer and click the **Toggle Projects** folder button in its header. The adjacent buttons **Add current folder as project** and **Open OMP history** use the Files root.
 - Use the toggle shortcut listed below.
 
-Startup and refresh leave top tabs and auto-hide alone. If the sidebar is offscreen, the first toggle switches to side tabs and turns off auto-hide as needed. Hiding Projects then restores the native side tab list. Use Tern’s **Toggle tab orientation** or **Show/hide sidebar** to change the layout again. There is no Projects widget to install or configure.
+Startup and refresh leave top tabs and auto-hide alone. If the sidebar is offscreen, the first toggle switches to side tabs and turns off auto-hide as needed. Hiding Projects then restores the native side tab list. Use Tern’s **Toggle tab orientation** or **Show/hide sidebar** to change the layout again.
 
 ## Shortcuts
 
-- `Ctrl+Alt+B` (`Cmd+Alt+B` on macOS): Toggle Projects
-- `Ctrl+Alt+A` (`Cmd+Alt+A` on macOS): Add project folder
-- `Ctrl+Alt+H` (`Cmd+Alt+H` on macOS): Open OMP history for the current project, or add a project if none is active
-- `Ctrl+Alt+P` (`Cmd+Alt+P` on macOS): Switch project
+- `Ctrl+Alt+B` (`Cmd+Alt+B` on macOS): **Toggle Projects View**
+- `Ctrl+Alt+A` (`Cmd+Alt+A` on macOS): **Add Project…**
+- `Ctrl+Alt+H` (`Cmd+Alt+H` on macOS): **Open OMP History…** for the current project, or add a project if there is no current project
+- `Ctrl+Alt+P` (`Cmd+Alt+P` on macOS): **Switch Project Space…**
 
 ## Tests
 

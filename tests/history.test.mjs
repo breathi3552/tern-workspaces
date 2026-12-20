@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'workspace-'));
+  const home = mkdtempSync(join(tmpdir(), 'tern-project-space-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const dir = join(home, '.omp', 'agent', 'sessions', 'app');
   mkdirSync(dir, { recursive: true });
@@ -21,7 +21,7 @@ function fixture(t) {
   return { add, run, home };
 }
 
-test('older pinned sessions survive the recent window', t => {
+test('older pinned OMP conversations survive the recent window', t => {
   const { add, run } = fixture(t);
   const old = add('renamed-export');
   writeFileSync(old, JSON.stringify({ type: 'session', id: 'pinned', cwd: '/app' }) + '\n');
@@ -44,7 +44,7 @@ test('rename survives subsequent long messages', t => {
   assert.equal(scan().title, 'new');
 });
 
-test('partial scan reports unreadable metadata without dropping good sessions', t => {
+test('partial scan reports unreadable metadata without dropping valid OMP conversations', t => {
   const { add, run } = fixture(t);
   add('ok');
   writeFileSync(add('broken'), '{invalid');

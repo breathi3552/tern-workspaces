@@ -9,12 +9,12 @@ async function atlas(lab) {
   const w = await lab.open();
   await w.ctl('locale', 'en-US');
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   return w;
 }
 
-desktop('a launch menu cannot recreate a session closed after the menu opened', async lab => {
+desktop('a launch menu cannot recreate a Tern Session closed after the menu opened', async lab => {
   const w = await atlas(lab);
   await w.command('New session');
   await w.click('Atlas', 'Button');
@@ -43,10 +43,10 @@ desktop('native splits use a rooted tab without content and preserve the shell a
   const w = await atlas(lab);
   const cwd = lab.project('Atlas');
   await w.ctl('session', 'close');
-  await w.wait('an empty session', async () => !(await w.state()).tabs.length);
+  await w.wait('an empty Tern Session', async () => !(await w.state()).tabs.length);
   rmSync(cwd, { recursive: true, maxRetries: 5 });
   await w.command('Split down');
-  await w.visible('Project folder unavailable');
+  await w.visible('Project root unavailable');
   assert.deepEqual((await w.state()).tabs, []);
   lab.project('Atlas');
   await w.command('Split down');
@@ -77,11 +77,11 @@ async function checkMenu(w) {
   await w.visible('Agent', 'MenuItem');
   const names = (await w.nodes()).filter(n => n.role === 'MenuItem').map(n => n.name);
   for (const block of ['Agent', 'Terminal', 'Browser', 'Note', 'Database', 'Notebook', 'Board', 'Canvas', 'Task Manager', 'Screen', 'Git']) {
-    assert.ok(names.includes(block), `Missing ${block} in the project menu`);
+    assert.ok(names.includes(block), `Missing ${block} in the project space menu`);
   }
 }
 
-desktop('both project menus target Atlas while unbound splits follow the shell', async lab => {
+desktop('both project space menus target Atlas while unbound splits follow the shell', async lab => {
   const w = await atlas(lab);
   const original = await w.state();
   await w.command('New session');
@@ -91,7 +91,7 @@ desktop('both project menus target Atlas while unbound splits follow the shell',
   await w.wait('an unbound split', async () => (await w.state()).panes.length === 2);
   assert.equal((await w.state()).focused.cwd, lab.project('Atlas/nested'));
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*nested/);
+  await w.click(/Add current folder.*nested/);
   await w.visible('Current project: nested', 'Button');
   const nested = await w.state();
 
@@ -147,7 +147,7 @@ desktop('an empty Atlas opens only the requested notebook without starting anoth
   const spawns = observeSpawns(lab);
   const w = await atlas(lab);
   await w.ctl('session', 'close');
-  await w.wait('an empty session', async () => !(await w.state()).tabs.length);
+  await w.wait('an empty Tern Session', async () => !(await w.state()).tabs.length);
   await w.click('New in Atlas', 'Button');
   await w.click('Notebook', 'MenuItem');
   const state = await w.wait('a ready notebook', async () => {
@@ -178,7 +178,7 @@ desktop('both Atlas menus open the Atlas repository and files after cd to Beacon
   await w.command('New session');
   await enterBeacon();
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Beacon/);
+  await w.click(/Add current folder.*Beacon/);
   await w.visible('Current project: Beacon', 'Button');
   const beaconShell = (await w.state()).focused.id;
 

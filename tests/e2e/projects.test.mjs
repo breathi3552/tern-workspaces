@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import { desktop } from './desktop.mjs';
 
 async function submit(w, text) {
@@ -13,13 +13,13 @@ async function submit(w, text) {
 
 async function manual(w, path) {
   await w.command('Add Project');
-  await w.click(/手动输入路径/);
+  await w.click(/Enter path manually/);
   await submit(w, path);
 }
 
 async function rename(w, project, name) {
   await w.click(project, 'Button', 'right');
-  await w.click('Rename', 'MenuItem');
+  await w.click('Rename project', 'MenuItem');
   await submit(w, name);
 }
 
@@ -27,7 +27,7 @@ desktop('same-name directories require distinct, nonblank project names', async 
   const other = lab.project('Second copy/ATLAS');
   const w = await lab.open();
   await w.click('Add a project folder', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   await manual(w, other);
   await w.visible('Project name already in use');
@@ -42,32 +42,6 @@ desktop('same-name directories require distinct, nonblank project names', async 
   await rename(w, 'ATLAS', '  CLIENT ');
   await w.visible(/Client — .*Atlas/);
   await w.visible('ATLAS', 'Button');
-});
-
-const store = lab => join(lab.config, 'plugin-data', 'tern-workspaces', 'kv.json');
-
-desktop('legacy duplicate names do not displace existing names or folders after reopening', async lab => {
-  const projects = ['app', ' APP ', 'app (2)'].map((name, i) => {
-    const cwd = lab.project(`source-${i}`);
-    return { id: `legacy-${i}`, name, cwd, key: cwd.replaceAll(sep, '/').toLowerCase(), session_name: '' };
-  });
-  mkdirSync(dirname(store(lab)), { recursive: true });
-  writeFileSync(store(lab), JSON.stringify({ 'registry:v1': { projects } }));
-  const w = await lab.open();
-  await w.visible('app', 'Button');
-  await w.visible('app (2)', 'Button');
-  await w.visible('APP (3)', 'Button');
-  await w.click('Collapse APP (3)', 'Button');
-  await w.visible('Expand APP (3)', 'Button');
-  await w.click('Refresh projects', 'Button');
-  await w.visible('Expand APP (3)', 'Button');
-  await w.close();
-
-  const reopened = await lab.open();
-  await reopened.click('Expand APP (3)', 'Button');
-  await reopened.visible('Collapse APP (3)', 'Button');
-  await reopened.click('APP (3)', 'Button');
-  await reopened.wait('the original project directory', async () => (await reopened.state()).focused.cwd === projects[1].cwd);
 });
 
 async function addFromFiles(w, folder) {
@@ -106,7 +80,7 @@ desktop('Files registers its root only; removing the project preserves all work'
   const before = await w.state();
   assert.equal(before.focused.cwd, cwd);
   await w.click('Current project: First', 'Button', 'right');
-  await w.click('Remove', 'MenuItem');
+  await w.click('Remove from Projects', 'MenuItem');
   await w.visible('No projects yet');
   const after = await w.state();
   assert.deepEqual(after.sessions, before.sessions);
@@ -118,11 +92,11 @@ desktop('Files registers its root only; removing the project preserves all work'
 desktop('project storage errors preserve registration and permit retry', async lab => {
   const w = await lab.open();
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
-  const file = store(lab);
+  const file = lab.storage;
   const saved = readFileSync(file, 'utf8');
-  const damaged = JSON.stringify({ 'registry:v1': { projects: 'unreadable' } });
+  const damaged = JSON.stringify({ 'project-registry': { projects: 'unreadable' } });
   writeFileSync(file, damaged);
   await w.click('Collapse Atlas', 'Button');
   await w.visible('Could not read projects');
@@ -147,6 +121,30 @@ desktop('project storage errors preserve registration and permit retry', async l
   await (await lab.open()).visible('Collapse Recovered', 'Button');
 });
 
+desktop('a rejected registration cannot be flushed by hiding Projects or restarting', async lab => {
+  lab.seedProjects([]);
+  const w = await lab.open();
+  await w.visible('No projects yet');
+  chmodSync(lab.storage, 0o444);
+  try {
+    await w.click('Add project', 'Button');
+    await w.click(/Add current folder.*Atlas/);
+    await w.visible('Could not save projects');
+    await w.visible('No projects yet');
+  } finally {
+    chmodSync(lab.storage, 0o600);
+  }
+  await w.click('Hide Projects', 'Button');
+  await w.visible(/./, 'SearchInput');
+  await w.close();
+  const reopened = await lab.open();
+  await reopened.command('Toggle Projects View');
+  await reopened.visible('No projects yet');
+  await reopened.click('Add project', 'Button');
+  await reopened.click(/Add current folder.*Atlas/);
+  await reopened.visible('Current project: Atlas', 'Button');
+});
+
 desktop('cancel leaves the registry empty; a recent OMP folder reveals its history', async lab => {
   const cwd = lab.project('Recent');
   const dir = join(lab.home, '.omp', 'agent', 'sessions', 'recent');
@@ -155,12 +153,12 @@ desktop('cancel leaves the registry empty; a recent OMP folder reveals its histo
   const w = await lab.open();
   await w.click('Add project', 'Button');
   await w.visible(/Browse on Windows host/);
-  await w.click(/手动输入路径/);
+  await w.click(/Enter path manually/);
   await w.visible(/./, 'TextInput');
   await w.ctl('key', 'Escape');
   await w.visible('No projects yet');
   await manual(w, '    ');
-  await w.visible('Project name required');
+  await w.visible('Project root required');
   await w.visible('No projects yet');
   await w.click('Hide Projects', 'Button');
   await w.visible(/./, 'SearchInput');
@@ -208,9 +206,7 @@ function acceptFolder(w) {
 
 desktop('Windows folder picker reconnects an unbound directory without losing its name', async lab => {
   const cwd = lab.project("Client's app");
-  const project = { id: 'client', name: 'Client', cwd, key: cwd.replaceAll(sep, '/').toLowerCase(), session_name: '' };
-  mkdirSync(dirname(store(lab)), { recursive: true });
-  writeFileSync(store(lab), JSON.stringify({ 'registry:v1': { projects: [project] } }));
+  lab.seedProjects([{ id: 'client', name: 'Client', cwd, key: cwd.replaceAll(sep, '/').toLowerCase(), host: 0, session_name: '' }]);
   const w = await lab.open({ cwd });
   await w.visible('Client', 'Button');
   const before = await w.state();

@@ -18,7 +18,7 @@ desktop('Projects tracks concurrent Agent turns independently of their live proc
     await w.ctl('palette', 'New tab');
     await w.click(/新建标签页|New tab/i, 'ListBoxOption');
   }
-  // Configure native Agent blocks before binding this session to a project.
+  // Configure native Agent blocks before binding this Tern Session to a project.
   for (const name of ['orders', 'stock']) {
     writeFileSync(join(cwd, 'upload.json'), JSON.stringify({ name, approval: name === 'stock' }));
     await w.ctl('palette', 'New agent block');
@@ -27,7 +27,7 @@ desktop('Projects tracks concurrent Agent turns independently of their live proc
     await newTab();
   }
   await w.click('Add project', 'Button');
-  await w.click(/添加当前目录.*Atlas/);
+  await w.click(/Add current folder.*Atlas/);
   await w.visible('Current project: Atlas', 'Button');
   // Read stdin without an interactive REPL or any Agent status reporting.
   await w.ctl('type', '"node -"');
