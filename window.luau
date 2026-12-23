@@ -625,10 +625,7 @@ local function update_snapshot(cx: WindowCx): boolean
 	local reg = load_registry(cx, true)
 	if not reg then return false end
 	cached_tern_sessions = cx.sessions:list()
-	local ok_a, ags = pcall(function() return cx.agents:list() end)
-	if ok_a and type(ags) == "table" then
-		cached_agents = ags
-	end
+	cached_agents = cx.agents:list()
 	cached_panes = cx.session:panes()
 	cached_tabs = cx.session:tabs()
 	if not reconcile(cx, reg, cached_tern_sessions, cached_tabs, cached_panes) then return false end
@@ -678,7 +675,30 @@ local function local_history(project: Project, host: ManagedHost?): boolean
 end
 
 local current_files: { [number]: string } = {}
+local identity_changed = false
+
+-- Every reader advances the same snapshot. A render between ticks must not
+-- lose a reported path or consume the pending transcript revision refresh.
+local function update_files(host: ManagedHost?, agents: { AgentBlock })
+	local files = {}
+	if host then
+		for _, agent in agents do
+			local pane = agent.pane
+			if agent.state ~= "exited" and table.find(host.panes, pane) then
+				local path = agent.omp_session_file
+				files[pane] = if path and path ~= "" then norm_path(path) else current_files[pane]
+				if files[pane] ~= current_files[pane] then identity_changed = true end
+			end
+		end
+	end
+	for pane in current_files do
+		if not files[pane] then identity_changed = true; break end
+	end
+	current_files = files
+end
+
 local function open_omp_conversation_ids(host: ManagedHost?, agents: { AgentBlock }, panes: { PaneInfo }): { [string]: boolean }
+	update_files(host, agents)
 	local open_conversations = {}
 	if not host then return open_conversations end
 	local function record(pane: number, command: string?)
@@ -747,16 +767,18 @@ end
 local mounted = false
 local clocks: { [EvaluatedStatus]: number } = {}
 local ticking_model: any = nil
-local terminal_links: { [string]: string } = {}
 local observe_omp: (WindowCx, ((WindowCx) -> ())?, boolean?) -> ()
 
--- Visible elapsed labels and OMP's tiny terminal links share one tick.
--- A same-title /resume can change a link without a Tern title event.
+-- Same-title /resume need not emit a title or Agent state event.
 local function tick(cx: WindowCx?)
 	running_tick_timer = nil
 	if not mounted or not ticking_model then
 		ticking_model = nil
 		table.clear(clocks)
+		return
+	end
+	if not cx or cx.settings:get("tabs") == "Horizontal" or cx.settings:get("tabs_autohide") then
+		running_tick_timer = tern.timer(1000, tick)
 		return
 	end
 	local now, changed = tern.now(), false
@@ -769,15 +791,7 @@ local function tick(cx: WindowCx?)
 	end
 	if changed then tern.ui.update("projects", ticking_model) end
 	running_tick_timer = tern.timer(1000, tick)
-	local switched = false
-	for path, target in terminal_links do
-		local ok, text = pcall(tern.fs.read, path, 16384)
-		if not ok or text:match("^[^\n]*\n([^\r\n]+)") ~= target then
-			terminal_links[path] = nil
-			switched = true
-		end
-	end
-	if switched and cx then observe_omp(cx) end
+	observe_omp(cx)
 end
 
 local function project_blocks(session: ManagedSession, tabs: { TabInfo }, panes: { [number]: { PaneInfo } })
@@ -872,7 +886,7 @@ local function build_model(cx: WindowCx)
 		})
 	end
 	local model = { project_spaces = project_spaces, launches = LAUNCH_MENU, viewport = viewport }
-	ticking_model = if next(clocks) or next(terminal_links) then model else nil
+	ticking_model = model
 	if ticking_model and not running_tick_timer then running_tick_timer = tern.timer(1000, tick) end
 	return model
 end
@@ -914,64 +928,17 @@ local function hide_sidebar(cx: WindowCx)
 	if write_storage(cx, sidebar_key(cx), false) then unmount_sidebar() end
 end
 
--- AgentBlock.command never changes after launch. The daemon's file tracks
--- /resume in the same pane. A late background result mustn't undo a newer one.
 local scan_history: (WindowCx) -> ()
 local after_scan: { (WindowCx) -> () } = {}
-local inspecting, applied = 0, 0
 observe_omp = function(cx, done, refresh)
-	inspecting += 1
-	local request = inspecting
-	local function apply(nx: WindowCx, files: { [number]: string })
-		if request > applied then
-			applied = request
-			local changed = false
-			for pane, path in files do if current_files[pane] ~= path then changed = true; break end end
-			if not changed then
-				for pane in current_files do if not files[pane] then changed = true; break end end
-			end
-			current_files = files
-			-- Opening OMP can append to the transcript. Refresh its revision
-			-- before offering the conversation that was just released.
-			if changed then refresh = true end
-		end
-		if refresh then
-			if done then table.insert(after_scan, done) end
-			scan_history(nx)
-		elseif done then
-			done(nx)
-		end
+	update_files(desktop_host(cx), cx.agents:list())
+	if identity_changed or refresh then
+		identity_changed = false
+		if done then table.insert(after_scan, done) end
+		scan_history(cx)
+	elseif done then
+		if scanning_omp then table.insert(after_scan, done) else done(cx) end
 	end
-	local active = false
-	for _, agent in cx.agents:list() do
-		if agent.state ~= "exited" then active = true; break end
-	end
-	if not active then
-		for _, pane in cx.session:panes() do
-			if pane.running and pane.running.line:match("%f[%w]omp%f[%W]") then active = true; break end
-		end
-	end
-	if not active then apply(cx, {}); return end
-	local args = { "tern", "inspect", "--json", "--window", cx:window_key() }
-	local ok, err = pcall(tern.process.run, args, { timeout_ms = 3000 }, function(result, nx)
-		if not nx then return end
-		local parsed, state = pcall(tern.json.decode, result.stdout)
-		if result.status ~= 0 or not parsed or type(state) ~= "table" or type(state.panes) ~= "table" then
-			nx:toast("error", "Cannot check open OMP conversations", result.stderr)
-			return
-		end
-		local files = {}
-		local host = desktop_host(nx)
-		for _, pane in state.panes do
-			local file = pane.omp_session_file
-			if host and table.find(host.panes, pane.pane) and type(pane.exited) ~= "number"
-				and type(file) == "string" and file ~= "" then
-				files[pane.pane] = norm_path(file)
-			end
-		end
-		apply(nx, files)
-	end)
-	if not ok then cx:toast("error", "Cannot check open OMP conversations", tostring(err)) end
 end
 
 -- Only an explicit reveal may change the user's tab layout. A mounted
@@ -1006,7 +973,6 @@ scan_history = function(cx)
 	local scanner = tern.plugin.dir .. "/scan-omp.mjs"
 	local args = { "node", scanner, "--cache-dir=" .. tern.plugin.data .. "/history-index" }
 	for _, conversation_id in reg.pinned_conversation_ids or {} do table.insert(args, conversation_id) end
-	for _, file in current_files do table.insert(args, "--open=" .. file) end
 	scanning_omp = true
 	local started, err = pcall(tern.process.run, args, { timeout_ms = 8000 }, function(res, next_cx)
 		scanning_omp = false
@@ -1043,7 +1009,6 @@ scan_history = function(cx)
 					end
 				end
 				omp_by_id, omp_id_by_file = by_id, by_file
-				terminal_links = decoded.links
 				if type(decoded.nowMs) == "number" then
 					omp_scan_now_ms = decoded.nowMs
 					omp_scan_tern_ms = tern.now()

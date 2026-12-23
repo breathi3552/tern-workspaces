@@ -40,13 +40,10 @@ function latestTitle(fd, end) {
 }
 let cacheDir = null;
 const pinned = new Set();
-const openFiles = new Set();
 for (const arg of process.argv.slice(2)) {
   if (arg.startsWith("--cache-dir=")) {
     const dir = arg.slice("--cache-dir=".length);
     if (dir) cacheDir = dir;
-  } else if (arg.startsWith('--open=')) {
-    openFiles.add(arg.slice('--open='.length));
   } else if (!arg.startsWith("--")) {
     pinned.add(arg);
   }
@@ -268,30 +265,5 @@ function scan() {
   return byCwd;
 }
 
-// OMP's terminal links contain the cwd and current transcript on separate
-// lines. These are change notifications only; Tern owns live identity.
-function terminalLinks() {
-  const links = Object.create(null);
-  if (!openFiles.size) return links;
-  const folder = path.join(AGENT_DIR, 'terminal-sessions');
-  let entries;
-  try { entries = fs.readdirSync(folder, { withFileTypes: true }); }
-  catch { return links; } // OMP does not write links for every terminal.
-  const bytes = Buffer.allocUnsafe(16384);
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    const file = path.join(folder, entry.name);
-    let fd;
-    try {
-      fd = fs.openSync(file, 'r');
-      const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
-      const target = bytes.toString('utf8', 0, count).split(/\r?\n/, 2)[1];
-      if (target && openFiles.has(normPath(target))) links[file] = target;
-    } catch { /* a terminal may have closed */ }
-    finally { if (fd !== undefined) fs.closeSync(fd); }
-  }
-  return links;
-}
-
 const byCwd = scan();
-process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped, links: terminalLinks() }));
+process.stdout.write(JSON.stringify({ nowMs: Date.now(), byCwd, skipped }));

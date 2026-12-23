@@ -66,4 +66,19 @@ desktop('an in-place OMP switch releases only the previous conversation for resu
   await w.visible(row(a), 'Button');
   await w.command('Close block');
   await w.visible(row(b), 'Button');
+
+  // An ordinary shell has no Agent launch command to identify /resume switches.
+  assert.equal((await w.state()).focused.id, shell);
+  await w.ctl('type', JSON.stringify(`omp --resume ${a.id}`));
+  await w.ctl('key', 'Enter');
+  await w.visible('Before the switch');
+  const hidden = async item => !(await w.nodes()).some(n => n.role === 'Button' && row(item).test(n.name));
+  await w.wait('shell conversation removed from history', () => hidden(a));
+  await w.visible(row(c), 'Button');
+  await w.ctl('type', JSON.stringify(`/resume ${c.id}`));
+  await w.ctl('key', 'Enter');
+  await w.visible('Third conversation');
+  await w.visible(row(a), 'Button');
+  await w.wait('switched shell conversation removed from history', () => hidden(c));
+  assert.equal((await w.state()).focused.id, shell);
 });

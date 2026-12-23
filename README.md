@@ -1,6 +1,6 @@
 # Tern Project Space
 
-Use **Projects** in the global sidebar to switch between project spaces without taking up a pane. A **project** is the project itself and its files. Its **project space** brings together the terminals, Agents, other blocks and OMP history you use in Tern. Tested on [Tern](https://tern.build) 0.9.58 for Windows.
+Use **Projects** in the global sidebar to switch between project spaces without taking up a pane. A **project** is the project itself and its files. Its **project space** brings together the terminals, Agents, other blocks and OMP history you use in Tern. Requires [Tern](https://tern.build) 1.0.2 or newer to identify open OMP conversations.
 
 ## Installation
 
