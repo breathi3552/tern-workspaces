@@ -1,0 +1,84 @@
+# History without a current project offers registration. Cancel leaves the tree empty.
+size 1100 720 1
+locale en-US
+tabs vertical
+ready
+key Meta+Alt+h
+type "Enter path manually"
+picker enter
+picker esc
+expect-node ".project-tree button.add"
+
+# Register two roots without opening either of them.
+click ".project-tree button.add"
+type "Enter path manually"
+picker enter
+key Ctrl+a
+type "C:/Workspace/Atlas"
+picker enter
+# Refresh from storage and advance Tern's virtual clock for the commit timer.
+# The following row, not the passage of time, signals success.
+click "[aria-label='Refresh projects']"
+wait 100
+expect-node "[aria-label='Atlas']"
+key Meta+Alt+a
+type "Enter path manually"
+picker enter
+key Ctrl+a
+type "C:/Second/Beacon"
+picker enter
+click "[aria-label='Refresh projects']"
+wait 100
+expect-node "[aria-label='Beacon']"
+
+# Rename project. A case-insensitive collision leaves the original row actionable.
+click "[aria-label='Atlas']" right
+key Down
+key Enter
+key Ctrl+a
+type "  Client  "
+picker enter
+click "[aria-label='Refresh projects']"
+wait 100
+expect-node "[aria-label='Client']"
+click "[aria-label='Beacon']" right
+key Down
+key Enter
+key Ctrl+a
+type "  CLIENT  "
+picker enter
+click "[aria-label='Refresh projects']"
+wait 100
+click "[aria-label='Collapse Beacon']"
+click "[aria-label='Refresh projects']"
+wait 100
+expect-node "[aria-label='Expand Beacon']"
+
+# A root fragment still matches the renamed project. Persist the filter across hiding.
+click "button[aria-label='Filter projects']"
+type "workspace"
+expect-node "[aria-label='Client']"
+type "-missing"
+expect-node ".project-tree .empty"
+key Meta+Alt+b
+click "input[placeholder='Filter tabs']"
+key Meta+Alt+b
+expect-node ".project-tree .empty"
+click "[aria-label='Clear filter']"
+expect-node "[aria-label='Expand Beacon']"
+expect-node "[aria-label='Client']"
+
+# Tern 1.0.2 on Windows shares scratch data between light and dark runs.
+click "[aria-label='Beacon']" right
+key Down
+key Down
+key Enter
+click "[aria-label='Refresh projects']"
+wait 100
+click "[aria-label='Client']" right
+key Down
+key Down
+key Enter
+click "[aria-label='Refresh projects']"
+wait 100
+expect-node ".project-tree button.add"

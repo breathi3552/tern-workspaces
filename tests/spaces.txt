@@ -1,0 +1,48 @@
+# The checkout's tests/ and tests/e2e/ give two real, distinct shell directories.
+size 1280 800 1
+locale en-US
+tabs horizontal
+palette "Toggle Projects View"
+key Enter
+expect-node "[aria-label='Add project']"
+ready
+run "cd tests"
+click "[aria-label='Add project']"
+type "Add current folder"
+picker enter
+# Advance Tern's virtual clock for the registry commit timer.
+wait 100
+expect-node "[aria-label='Current project: tests']"
+run "cd e2e"
+click "[aria-label='Refresh projects']"
+expect-node "[aria-label^='e2e · Terminal']"
+
+# New in tests > Terminal starts at the root, leaving the nested shell intact.
+click "[aria-label='New in tests']"
+key Down
+key Enter
+ready
+expect-node "[aria-label^='tests · Terminal'][aria-label$='Focused']"
+run "node -p \"'root=' + require('path').basename(process.cwd())\""
+expect "root=tests"
+
+# Switching away clears current-project status. The picker returns to the original work.
+session new Other
+expect-node "[aria-label='tests']"
+key Meta+Alt+p
+type "tests"
+picker enter
+expect-node "[aria-label='Current project: tests']"
+click "[aria-label^='e2e · Terminal']"
+expect-node "[aria-label^='e2e · Terminal'][aria-label$='Focused']"
+
+# Remove from Projects unregisters the root, not its shell.
+click "[aria-label='Current project: tests']" right
+key Down
+key Down
+key Down
+key Enter
+wait 100
+expect-node ".project-tree button.add"
+run "node -p \"'kept=' + require('path').basename(process.cwd())\""
+expect "kept=e2e"

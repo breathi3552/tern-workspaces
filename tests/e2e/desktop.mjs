@@ -83,6 +83,8 @@ class DesktopWindow {
     do {
       const result = await observe();
       if (result) return result;
+      // Yield between observations, including synchronous filesystem probes.
+      await delay(16);
     } while (performance.now() < end);
     assert.fail(`Window did not show ${label}`);
   }
@@ -116,7 +118,7 @@ class DesktopWindow {
 
 export function desktop(name, run) {
   test(name, async () => {
-    assert.equal(process.platform, 'win32', 'UNVERIFIED: requires an interactive Windows desktop with Tern 0.9.58');
+    assert.equal(process.platform, 'win32', 'UNVERIFIED: requires an interactive Windows desktop with Tern 1.0.2');
     const root = mkdtempSync(join(tmpdir(), 'tern-e2e-'));
     const config = join(root, 'config'), home = join(root, 'home');
     const data = join(config, 'plugin-data', pluginId);

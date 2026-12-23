@@ -1,0 +1,4 @@
+# Only the helper emits this line, after all file checks and cleanup succeed.
+ready
+run "node tests/transcripts.mjs"
+expect "Transcript checks passed"

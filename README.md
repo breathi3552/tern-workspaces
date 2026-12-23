@@ -49,9 +49,12 @@ Startup and refresh leave top tabs and auto-hide alone. If the sidebar is offscr
 
 ## Tests
 
-Run `npm test` for the isolated transcript checks. Run `npm run e2e` from an interactive Windows desktop with Node.js 24+ (including `RegExp.escape`), npm, Tern 0.9.58 (`tern.exe`), OMP 19.6 (`omp`) and PowerShell 7 (`pwsh.exe`) on PATH. No npm dependencies are needed. The command runs all `tests/e2e/*.test.mjs` scenarios serially against the plugin in this checkout.
+Run these from the checkout root with Tern 1.0.2 and Node.js 24.4+ on PATH. No npm dependencies are needed.
 
-Each scenario opens real windows using temporary projects, an isolated home for OMP, a private configuration and a separate Tern daemon. Do not interact with the test windows. On failure, the console prints the temporary evidence directory for screenshots and window state. A missing desktop or executable is an unverified run, not a pass.
+- `npm test` runs `tern plugin test .` with a disposable home and temp directory. Prefer this on Windows: Tern 1.0.2 otherwise shares plugin data across headless runs. Use `npm test -- tests/projects.txt` for a single scenario. Shell commands run in the checkout. The transcript scenario exercises the real scan and management commands on disposable files.
+- `npm run e2e` runs the remaining desktop scenarios serially. Use an interactive Windows desktop with `tern.exe`, npm, OMP (`omp`) and PowerShell 7 (`pwsh.exe`) on PATH.
+
+Only the desktop scenarios open real windows, with temporary projects, an isolated home for OMP, a private configuration and a separate Tern daemon. Do not interact with the test windows. On failure, the console prints the temporary evidence directory for screenshots and window state. A missing desktop or executable is an unverified run, not a pass.
 
 ## License
 
