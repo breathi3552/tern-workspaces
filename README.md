@@ -1,6 +1,6 @@
 # tern-workspaces
 
-Projects uses Tern's window sidebar to switch between project folders and their native sessions. It leaves every content pane available for work. Tested on [Tern](https://tern.build) 0.9.58 for Windows.
+Projects uses Tern's window sidebar to switch between project folders and their native sessions. It leaves every content pane available for work. Requires [Tern](https://tern.build) 1.0.2 or newer for native OMP session identity.
 
 ## Installation
 
