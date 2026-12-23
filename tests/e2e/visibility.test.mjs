@@ -99,15 +99,6 @@ desktop('filtering Projects preserves row actions, folds and the unfiltered posi
   await w.visible('Collapse Repo [28]', 'Button');
 });
 
-desktop('the palette reveals Projects from top tabs only on request', async lab => {
-  const w = await lab.open({ settings: { tabs: 'Horizontal' } });
-  await w.ctl('locale', 'en-US');
-  await w.command('New tab');
-  await w.wait('two top tabs', async () => (await w.nodes()).filter(n => n.role === 'Tab').length === 2);
-  await cycle(w, () => w.command('Toggle Projects View'));
-  assert.deepEqual((await w.state()).tabs.map(t => t.panes), [1, 1]);
-});
-
 desktop('Files reveals the offscreen tree without disabling auto-hide on startup', async lab => {
   const w = await lab.open({ settings: { tabs_autohide: true } });
   await w.ctl('locale', 'en-US');

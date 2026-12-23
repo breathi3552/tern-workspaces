@@ -2,6 +2,7 @@
   "private": true,
   "scripts": {
     "test": "node --test tests/history.test.mjs",
+    "test:native": "tern plugin test .",
     "e2e": "node --test --test-concurrency=1 \"tests/e2e/*.test.mjs\""
   }
 }

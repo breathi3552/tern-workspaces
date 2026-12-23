@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import { desktop } from './desktop.mjs';
 
-desktop('first install offers a project folder without consuming a content pane', async lab => {
-  const w = await lab.open();
-  await w.visible('No projects yet');
-  await w.visible('Add project', 'Button');
-  assert.deepEqual((await w.state()).tabs.map(tab => tab.panes), [1]);
-});
-
 desktop('the project tree yields native navigation to unbound sessions on demand', async lab => {
   const w = await lab.open();
   await w.visible('Projects', 'Label');

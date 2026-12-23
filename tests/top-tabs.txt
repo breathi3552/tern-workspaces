@@ -1,0 +1,28 @@
+# Projects opens only on request and does not allocate a content split.
+size 1100 720
+expect-node "html.tabs-h"
+ready
+run "echo native-tab-one"
+tab new
+ready
+run "echo native-tab-two"
+expect-node "html.tabs-h #tabbar .tb-tabs:has(>button.kit-tab:nth-child(2):last-child)"
+palette "Toggle Projects View"
+key Enter
+expect-node "html.tabs-v #sidebar .workspace-tree button[aria-label='Hide Projects']"
+palette "Toggle Projects View"
+key Enter
+expect-node "#sidebar:not(:has(.workspace-tree))"
+palette "Toggle Projects View"
+key Enter
+expect-node "#sidebar .workspace-tree button[aria-label='Hide Projects']"
+click ".workspace-tree button[aria-label='Hide Projects']"
+expect-node "#sidebar:not(:has(.workspace-tree))"
+expect-node "html.tabs-v #sidebar:not(:has(.workspace-tree))"
+tabs horizontal
+expect-node "html.tabs-h #tabbar .tb-tabs:has(>button.kit-tab:nth-child(2):last-child)"
+expect-node "#panel .tn-pane.on.lone"
+expect "native-tab-two"
+tab 1
+expect-node "#panel .tn-pane.on.lone"
+expect "native-tab-one"

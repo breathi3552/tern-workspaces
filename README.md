@@ -46,9 +46,11 @@ Startup and refresh leave top tabs and auto-hide alone. If the sidebar is offscr
 
 ## Tests
 
-Run `npm test` for the isolated transcript checks. Run `npm run e2e` from an interactive Windows desktop with Node.js 24+ (including `RegExp.escape`), npm, Tern 0.9.58 (`tern.exe`), OMP 19.6 (`omp`) and PowerShell 7 (`pwsh.exe`) on PATH. No npm dependencies are needed. The command runs all `tests/e2e/*.test.mjs` scenarios serially against the plugin in this checkout.
+- `npm test`: isolated transcript checks.
+- `npm run test:native`: Tern 1.0.2+ and Node.js on PATH, no interactive desktop needed. Tern runs `tests/*.txt` against this plugin in an isolated headless window, in light and dark themes. These scenarios own first-install/single-pane, same-title block navigation with Canvas preservation, and top-tabs reveal/hide coverage. Use `npm run test:native -- --out /path/outside/checkout` to keep screenshots and layout evidence; keep output outside a linked plugin directory.
+- Run `npm run e2e` from an interactive Windows desktop with Node.js 24+ (including `RegExp.escape`), npm, Tern 0.9.58 (`tern.exe`), OMP 19.6 (`omp`) and PowerShell 7 (`pwsh.exe`) on PATH. The command runs all `tests/e2e/*.test.mjs` scenarios serially against the plugin in this checkout.
 
-Each scenario opens real windows using temporary projects, an isolated home for OMP, a private configuration and a separate Tern daemon. Do not interact with the test windows. On failure, the console prints the temporary evidence directory for screenshots and window state. A missing desktop or executable is an unverified run, not a pass.
+No npm dependencies are needed. The remaining Windows scenarios keep real OS folder picking, accessibility, daemon/restart, OMP history, and other behaviors not replaced by the native scenarios. Each opens real windows using temporary projects, an isolated home for OMP, a private configuration and a separate Tern daemon. Do not interact with the test windows. On failure, the console prints the temporary evidence directory for screenshots and window state. A missing desktop or executable is an unverified run, not a pass.
 
 ## License
 

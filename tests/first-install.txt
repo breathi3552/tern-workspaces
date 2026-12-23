@@ -1,0 +1,9 @@
+# An untouched registry offers Add Project without creating a work block.
+size 1100 720
+tabs vertical
+ready
+expect-node "#sidebar .workspace-tree .rows .empty"
+expect-node "#sidebar .workspace-tree button[aria-label='Add project']"
+expect-node "#sidebar .workspace-tree button.add"
+expect-node "#sidebar nav.tn-vt:has(.nav-items > div:only-child > .nav-row)"
+expect-node "#panel .tn-pane.on.lone"

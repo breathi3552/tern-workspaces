@@ -10,29 +10,6 @@ async function atlas(lab) {
   return w;
 }
 
-desktop('the project tree identifies same-title terminals by tab and keeps user Canvas blocks', async lab => {
-  const w = await atlas(lab);
-  const first = (await w.state()).focused.id;
-  await w.command('New tab');
-  await w.wait('a second tab', async () => (await w.state()).tabs.length === 2);
-  const second = (await w.state()).focused.id;
-  await w.command('New canvas block');
-  await w.wait('Canvas beside the second terminal', async () => (await w.state()).tabs[1].panes === 2);
-  const canvas = (await w.state()).focused.id;
-  await w.visible(/Canvas.*Tab 2.*Focused/, 'Button');
-  await w.click(/Atlas.*Terminal.*Tab 1/, 'Button');
-  await w.visible(/Atlas.*Terminal.*Tab 1.*Focused/, 'Button');
-  assert.equal((await w.state()).focused.id, first);
-  await w.click(/Atlas.*Terminal.*Tab 2/, 'Button');
-  await w.visible(/Atlas.*Terminal.*Tab 2.*Focused/, 'Button');
-  assert.equal((await w.state()).focused.id, second);
-  await w.click(/Canvas.*Tab 2/, 'Button');
-  await w.visible(/Canvas.*Tab 2.*Focused/, 'Button');
-  const after = await w.state();
-  assert.equal(after.focused.id, canvas);
-  assert.deepEqual(after.tabs.map(tab => tab.panes), [1, 2]);
-});
-
 desktop('a block closed while its menu is open cannot redirect Close to a same-title sibling', async lab => {
   const w = await atlas(lab);
   const sibling = (await w.state()).focused.id;

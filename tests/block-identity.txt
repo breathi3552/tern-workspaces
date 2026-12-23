@@ -1,0 +1,37 @@
+# Distinct terminal contents prove the row targets, not just their labels.
+size 1150 730
+tabs vertical
+ready
+click ".workspace-tree button[aria-label='Add project']"
+type "添加当前目录"
+expect-node "#pick .tn-pk-item:only-child"
+key Enter
+expect-node ".workspace-tree .project.current"
+expect-node ".workspace-tree .leaf.active[aria-label*='Tab 1']"
+run "echo native-first-pane"
+expect "native-first-pane"
+palette "New tab"
+key Enter
+ready
+expect-node ".workspace-tree .leaf.active[aria-label*='Tab 2']"
+run "echo native-second-pane"
+expect "native-second-pane"
+canvas new
+canvas wait
+wait 100
+expect-node ".workspace-tree .leaf.active[aria-label*='Canvas'][aria-label*='Tab 2']"
+click ".workspace-tree .leaf[aria-label*='Terminal'][aria-label*='Tab 1']"
+expect-node ".workspace-tree .leaf.active[aria-label*='Terminal'][aria-label*='Tab 1']"
+expect "native-first-pane"
+click ".workspace-tree .leaf[aria-label*='Terminal'][aria-label*='Tab 2']"
+expect-node ".workspace-tree .leaf.active[aria-label*='Terminal'][aria-label*='Tab 2']"
+expect "native-second-pane"
+click ".workspace-tree .leaf[aria-label*='Canvas'][aria-label*='Tab 2']"
+expect-node ".workspace-tree .leaf.active[aria-label*='Canvas'][aria-label*='Tab 2']"
+expect-node "#panel .tn-pane.canvas.on.multi:not(.off)"
+expect-node "#panel .tn-pane.multi.dim:not(.off)"
+shot selected-canvas
+expect-node ".workspace-tree .group:has(.leaf + .leaf + .leaf):not(:has(.leaf + .leaf + .leaf + .leaf))"
+tab 1
+expect-node "#panel .tn-pane.on.lone"
+expect "native-first-pane"
